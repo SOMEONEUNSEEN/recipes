@@ -573,6 +573,25 @@ in published presets and points.
 
 ### Ascend PD presets
 
+A dedicated Huawei `pd_cluster` preset that selects Ascend Router and Mooncake
+(Ascend) fixes each authored `roles.<role>.nodes` and parallelism mode to the
+selected preset or point. For external DEP Decode, the author can opt in to a
+finite list with `roles.decode.allowed_nodes: [1, 2]`. The list must include the
+default `nodes`, and the role needs explicit `tp`, `parallelism: dep` and
+`data_parallel_lb: external`. This keeps TP fixed per replica with PP1 and PCP1.
+Changing the count changes global DP, rank placement and Router endpoints.
+Qualify each listed count on the selected checkpoint and image, including its
+expert-parallel group, Router requests to each node and live KV transfer.
+Use a named `point` for changes to the full layout. A point with a different
+role layout lists its own allowed counts. For a point that changes TP, verify
+attention heads, PCP/DCP and any configured draft TP with that layout.
+Invalid explicit node or mode values
+for these roles produce a configuration error without launch commands.
+
+Use `--host "{pd_node_host}"` in an Ascend PD role's `args` to bind HTTP to the
+host of the node being rendered. In YAML this is two argument strings. A DP
+rendezvous address still points to the pool's first node.
+
 A dedicated external-DP Prefill pool can declare `roles.prefill: { nodes: 1,
 parallelism: dep, tp: 1, pcp: 4 }` with Ascend Router and Mooncake (Ascend).
 The renderer emits one `vllm serve` per node. The runtime's multi-port

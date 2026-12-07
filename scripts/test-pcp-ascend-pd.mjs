@@ -94,11 +94,11 @@ test("the selected PCP preset keeps its frontend, router and transfer path in sh
   const r = fixture("ascend_910c");
   r.presets.ascend_pd.roles.prefill.env = { ASCEND_RT_VISIBLE_DEVICES: "15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0" };
   const query = new URLSearchParams({ hardware: "ascend_910c", strategy: "pd_cluster", preset: "ascend_pd",
-    prefill_mode: "tp", frontend: "rust", pd_router: "vllm", pd_connector: "nixl", kv_offload: "simple" });
+    frontend: "rust", pd_router: "vllm", pd_connector: "nixl", kv_offload: "simple" });
   const resolved = resolveSelection(r, query, strategies, taxonomy);
   const { rendering, selection } = resolved;
   for (const [param, used] of Object.entries({
-    prefill_mode: "dep", frontend: "python", pd_router: "ascend", pd_connector: "mooncake_ascend", kv_offload: "off",
+    frontend: "python", pd_router: "ascend", pd_connector: "mooncake_ascend", kv_offload: "off",
   })) assert.ok(selection.adjusted.some((item) => item.param === param && item.used === used), param);
   assert.equal(rendering.prefill.env.ASCEND_RT_VISIBLE_DEVICES, r.presets.ascend_pd.roles.prefill.env.ASCEND_RT_VISIBLE_DEVICES);
   const page = "https://recipes.vllm.ai/test/Ascend-PD";
@@ -132,6 +132,8 @@ test("Ascend PCP links keep Decode modes compatible with the final connector and
   const r = fixture("ascend_910c");
   r.compatible_strategies.push("multi_node_tep");
   const preset = r.presets.ascend_pd;
+  // Exercise the compatibility fallback for a Decode pool without a declared count.
+  delete preset.roles.decode.nodes;
   const query = new URLSearchParams({ hardware: preset.hardware, strategy: "pd_cluster", preset: "ascend_pd" });
   const select = (mode) => {
     query.set("decode_mode", mode);
@@ -160,6 +162,7 @@ test("Ascend PCP links keep Decode modes compatible with the final connector and
   preset.roles.decode.parallelism = "tp";
   assert.equal(select("tp").rendering.decode.tp, 1);
   assert.equal(select("tep").selection.pd.decode.parallelism, "tp");
+  delete preset.roles.decode.tp;
   query.set("decode_nodes", "2");
   assert.equal(select("tp").rendering.decode.parallelism, "dep");
   // Unlike Hybrid, V2 permits the wider Decode pool.

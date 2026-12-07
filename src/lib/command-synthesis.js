@@ -1,4 +1,4 @@
-import { applyPresetArgOps, effectivePreset, toggleOwnedFlags, matchingPresets, presetImage, presetPoints, resolvePresetKey, withPreset } from "./recipe-presets.js";
+import { applyPresetArgOps, ascendPdNodePolicy, effectivePreset, toggleOwnedFlags, matchingPresets, presetImage, presetPoints, resolvePresetKey, validateAscendPdNodes, withPreset } from "./recipe-presets.js";
 import { isEnvPassthrough } from "./env-format.js";
 
 /**
@@ -151,8 +151,12 @@ const nativeParallelFlags = {
   "-n": "--nnodes", "-r": "--node-rank",
 };
 const nativeLongFlags = new Set([...Object.values(nativeParallelFlags), "--dcp-comm-backend"]);
+const kvTransferFlags = new Set(["--kv-transfer-config"]);
 const pcpRoleFlags = new Set(["--port", "--kv-transfer-config", "--decode-context-parallel-size", "--dcp-comm-backend"]);
 const ascendPcpRoleFlags = new Set([...pcpRoleFlags, "--data-parallel-rpc-port"]);
+const ascendMooncakeConnectors = new Set([
+  "MooncakeConnectorV1", "MooncakeConnectorV2", "MooncakeHybridConnector", "MooncakePullConnector", "MooncakePushConnector",
+]);
 
 function parallelArgValues(args) {
   const aliases = {
@@ -631,6 +635,55 @@ function reserveTransferPorts(config, role, meta, env, reserve) {
 }
 
 export class IncompatibleDecodeTp extends RangeError {}
+
+function workerParallelSizes(flags) {
+  return {
+    dp_size: Number(flags.get("--data-parallel-size") ?? 1),
+    tp_size: Number(flags.get("--tensor-parallel-size") ?? 1),
+    pp_size: Number(flags.get("--pipeline-parallel-size") ?? 1),
+    pcp_size: Number(flags.get("--prefill-context-parallel-size") ?? 1),
+    dcp_size: Number(flags.get("--decode-context-parallel-size") ?? 1),
+  };
+}
+
+// Handshake-based connectors can omit peer fields. Any declared ranks must
+// agree with the final worker command, including literal PCP and DCP flags.
+function validateMooncakePeerLayouts(config, role, layouts) {
+  if (!config || config.kv_connector_module_path) return;
+  const { kv_connector: connector, kv_connector_extra_config: extra } = config;
+  if (connector === "MultiConnector" && Array.isArray(extra?.connectors)) {
+    for (const child of extra.connectors) validateMooncakePeerLayouts(child, role, layouts);
+  }
+  if (!ascendMooncakeConnectors.has(connector)) return;
+  for (const [peer, layout] of Object.entries(layouts)) {
+    const declared = extra?.[peer];
+    if (declared === undefined) continue;
+    if (!declared || typeof declared !== "object" || Array.isArray(declared)) {
+      throw new RangeError(`PD ${role}: ${connector} ${peer} layout must be an object.`);
+    }
+    for (const [field, size] of Object.entries(layout)) {
+      if (Object.hasOwn(declared, field) && declared[field] !== size) {
+        throw new RangeError(`PD ${role}: ${connector} ${peer} ${field}=${declared[field]} must match worker size ${size}.`);
+      }
+    }
+  }
+}
+
+function validateResizedRole(flags, role, { tp_size: tp, pcp_size: pcp, dcp_size: dcp }) {
+  const compatibleDcp = Number.isInteger(dcp) && dcp > 0
+    && (pcp === 1 ? tp % dcp === 0 : dcp === 1 || dcp === pcp || dcp === tp * pcp);
+  if (!compatibleDcp) throw new RangeError(`PD ${role}: DCP ${dcp} is incompatible with TP ${tp} and PCP ${pcp}.`);
+  if (!flags.has("--speculative-config")) return;
+  let draftTp;
+  try {
+    draftTp = JSON.parse(flags.get("--speculative-config"))?.draft_tensor_parallel_size;
+  } catch {
+    throw new RangeError(`PD ${role}: --speculative-config must contain valid JSON.`);
+  }
+  if (draftTp != null && draftTp !== 1 && draftTp !== tp) {
+    throw new RangeError(`PD ${role}: draft_tensor_parallel_size=${draftTp} must be 1 or match TP ${tp}.`);
+  }
+}
 
 // Check the actual transfer configs after all role/preset edits. Extra KV
 // tiers and unrelated implementations have not been qualified for this path.
@@ -2006,6 +2059,8 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
   const internalMultiNodeDp = nodeCount > 1 && preset?.strategy === strategyName
     && preset.data_parallel_lb === "internal" && ["multi_node_dep", "multi_node_tp_dp"].includes(strategyName);
   const hwProfile = taxonomy.hardware_profiles?.[hwProfileId] || {};
+  const pdNodePolicy = ascendPdNodePolicy(preset, hwProfile, strategyName);
+  validateAscendPdNodes(pdNodePolicy, pdNodes);
   const gen = normalizeGeneration(hwProfile.generation || hwProfile.gpu_generation);
   const gpuCount = typeof hwProfile.gpu_count === "number" ? hwProfile.gpu_count : 1;
   const sharedNode = strategy.deploy_type === "pd_cluster" && preset?.shared_node === true;
@@ -2116,11 +2171,13 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
   // metadata. Presets mount their role TP/PP here, before any of those consume it.
   const roleMeta = (role) => {
     const raw = pdNodes?.[role];
-    const selected = typeof raw === "number" ? { nodes: raw } : raw || {};
+    const policy = pdNodePolicy?.[role];
+    const selected = typeof raw === "number" || (policy && typeof raw === "string") ? { nodes: raw } : raw || {};
+    const requestedNodes = policy && typeof selected.nodes === "string" ? Number(selected.nodes) : selected.nodes;
     const presetRole = preset?.roles?.[role];
     const fail = (message) => { throw new RangeError(`PD ${role}: ${message}`); };
     const declaredDevices = presetRole?.devices;
-    const nodes = sharedNode ? 1 : selected.nodes ?? (hasDeviceList
+    const nodes = sharedNode ? 1 : requestedNodes ?? policy?.nodes ?? (hasDeviceList
       ? pdPoolDefaultNodes(recipe, role, hwProfile, hwProfileId, variant, declaredDevices) : (nodeCount > 1 ? 1 : 0));
     if (hasDeviceList && nodes < 1) fail("devices requires dedicated role nodes (nodes >= 1).");
     if (declaredDevices !== undefined && (!Array.isArray(declaredDevices) || !declaredDevices.length
@@ -2156,7 +2213,7 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
     if (sharedNode && nodesForStrategy(recipe, parallelism, devicesPerNode, hwProfileId) > 1) {
       fail(`shared_node assigns ${devicesPerNode} devices, below the ${parallelism.toUpperCase()} strategy minimum.`);
     }
-    if (declaredDevices && nodesForStrategy(recipe, parallelism, devicesPerNode, hwProfileId) > nodes) {
+    if ((declaredDevices || policy?.allowedNodes.length > 1) && nodesForStrategy(recipe, parallelism, devicesPerNode, hwProfileId) > nodes) {
       fail(`the selected ${poolGpus} devices are below the ${parallelism.toUpperCase()} strategy minimum.`);
     }
     if (!Number.isInteger(nodes) || nodes < 0 || !Number.isInteger(tp) || tp < 1 || !Number.isInteger(pp) || pp < 1
@@ -2595,6 +2652,7 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
     // Dynamo workers serve no HTTP of their own (the frontend does), so drop
     // flags like --port whichever layer emitted them.
     let out = dynamo?.remove_args?.length ? stripArgs(args, dynamo.remove_args) : args;
+    if (ascend && roleOverride) out = normalizePcpArgs(out, kvTransferFlags);
     // 9. The active preset's `remove_args` / `json_args` (recipe-presets.js),
     //    after every layer so they also reach feature and KV-offload flags
     //    (e.g. num_speculative_tokens inside --speculative-config).
@@ -2649,13 +2707,12 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
       out = nativePcpArgs(out, nativePcpDeclaration, declaredTp, isMulti ? nodeCount : 1, mpRank, gpuCount);
     }
     const assignedDevices = roleOverride && (sharedNode || preset?.roles?.[roleOverride]?.devices !== undefined);
+    const resizableRole = pdNodePolicy?.[roleOverride]?.allowedNodes.length > 1;
     if ((pdHasPcp || sharedNode || hasDeviceList) && roleOverride) out = normalizePcpArgs(out, ascendPdPcp || assignedDevices ? ascendPcpRoleFlags : pcpRoleFlags);
     // Check the final Ascend transfer config after normal catalog composition
     // and preset edits, without restricting the implementation name.
     if (ascend && roleOverride) {
-      out = out.map((arg) => typeof arg === "string" && arg.replaceAll("_", "-") === "--kv-transfer-config" ? "--kv-transfer-config" : arg);
-      let transfer;
-      try { transfer = kvOptionConfig({ args: out }); } catch { /* Report invalid JSON with the role below. */ }
+      let transfer = rawTransferConfigOf(out);
       if (transfer?.kv_connector === "MultiConnector") transfer = transfer.kv_connector_extra_config?.connectors?.[0];
       if (!transfer || typeof transfer !== "object" || Array.isArray(transfer)
           || typeof transfer.kv_connector !== "string" || !transfer.kv_connector.trim()) {
@@ -2672,7 +2729,7 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
       const meta = roleMeta(roleOverride);
       const rankFlag = meta.parallelism === "dep" ? depRankFlag(meta) : null;
       const expected = { "--tensor-parallel-size": meta.tp, "--pipeline-parallel-size": meta.pp };
-      if (assignedDevices || pdHasPcp || pdRoleValue(recipe, roleOverride, "pcp", hwProfile, hwProfileId) != null) {
+      if (assignedDevices || resizableRole || pdHasPcp || pdRoleValue(recipe, roleOverride, "pcp", hwProfile, hwProfileId) != null) {
         expected["--prefill-context-parallel-size"] = meta.pcp;
       }
       if (meta.parallelism === "dep") Object.assign(expected, {
@@ -2698,7 +2755,7 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
           throw new RangeError(`PD ${roleOverride}: native PCP launch flags conflict with the selected pool topology.`);
         }
       }
-      if (assignedDevices) {
+      if (assignedDevices || resizableRole) {
         const dep = meta.parallelism === "dep";
         const hybrid = dep && !externalDp && meta.nodes > 1;
         const externalModes = ["--data-parallel-external-lb", "--data-parallel-multi-port-external-lb"];
@@ -2709,7 +2766,8 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
             || ((!dep || !externalDp) && externalModes.some((flag) => flags.has(flag)))
             || ["--data-parallel-rank", "--data-parallel-start-rank"].some((flag) => flags.has(flag) && flag !== rankFlag)
             || (!dep && (Number(flags.get("--data-parallel-size") ?? 1) !== 1 || Number(flags.get("--data-parallel-size-local") ?? 1) !== 1))) {
-          throw new RangeError(`PD ${roleOverride}: launch flags conflict with the ${sharedNode ? "shared_node" : "selected device"} pool topology.`);
+          const layout = sharedNode ? "shared_node" : assignedDevices ? "selected device" : "resizable";
+          throw new RangeError(`PD ${roleOverride}: launch flags conflict with the ${layout} pool topology.`);
         }
       }
       if (externalDp && meta.parallelism === "dep") {
@@ -2736,6 +2794,13 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
         : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, val]) => [key, expand(val)])) : value;
       out = out.map((token, i) => out[i - 1] === "--kv-transfer-config" && /\{(?:prefill|decode)_(?:dp|tp|pp)_size\}/.test(token)
         ? JSON.stringify(expand(JSON.parse(token))) : token);
+      if (out.includes("{pd_node_host}") || out.includes("--host={pd_node_host}")) {
+        const host = roleHost(roleOverride, roleMeta(roleOverride).currentNode + 1);
+        out = out.flatMap((token, i) => {
+          if (token === "--host={pd_node_host}") return ["--host", host];
+          return [token === "{pd_node_host}" && out[i - 1] === "--host" ? host : token];
+        });
+      }
     }
     // The existing {port} substitution stays string-valued (e.g. MoRI-IO).
     if (out.some((t) => typeof t === "string" && t.includes("{port}"))) {
@@ -2998,6 +3063,12 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
   if (deployType === "pd_cluster") {
     const pMeta = roleMeta("prefill");
     const dMeta = roleMeta("decode");
+    const resizedRoles = [["prefill", pMeta], ["decode", dMeta]]
+      .filter(([role, { nodes }]) => pdNodePolicy?.[role] && nodes !== pdNodePolicy[role].nodes)
+      .map(([role]) => role);
+    if (resizedRoles.length && (!ascend || pdConnectorSel !== "mooncake_ascend")) {
+      throw new RangeError(`PD ${resizedRoles[0]}: resizing requires Ascend Router and Mooncake (Ascend).`);
+    }
     if (hasDeviceList && pMeta.poolGpus + dMeta.poolGpus < minGpusForStrategy(recipe, strategyName, hwProfileId)) {
       throw new RangeError(`PD: the ${pMeta.poolGpus + dMeta.poolGpus} selected devices are below the pd_cluster strategy minimum.`);
     }
@@ -3041,6 +3112,17 @@ function resolveCommandImpl(dcpOut, recipe, variantKey, strategyName, hwProfileI
     let decodeArgs = buildArgs("decode", null);
     if (nativePdPcp) validateNixlPcp(prefillArgs, decodeArgs, pMeta, dMeta);
     if (ascendPdPcp) validateAscendPcp(prefillArgs, decodeArgs, pMeta, dMeta);
+    if (ascend) {
+      const workers = { prefill: prefillArgs, decode: decodeArgs };
+      const flags = Object.fromEntries(Object.entries(workers).map(([role, args]) => [role, parallelArgValues(args)]));
+      const layouts = Object.fromEntries(Object.entries(flags).map(([role, args]) => [role, workerParallelSizes(args)]));
+      for (const role of ["prefill", "decode"]) {
+        validateMooncakePeerLayouts(rawTransferConfigOf(workers[role]), role, layouts);
+        if (resizedRoles.includes(role)) {
+          validateResizedRole(flags[role], role, layouts[role]);
+        }
+      }
+    }
     const workerPort = (role, args, fallback) => {
       if (!nativePdPcp && !sharedNode && !hasDeviceList) return fallback;
       const port = Number(lastFlagValue(args, "--port") ?? (args.includes("--port") ? NaN : 8000));

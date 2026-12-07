@@ -101,10 +101,42 @@ test("a shared PD point locks old node and rank links to the topology published 
     assert.ok(md.includes(staticRendering[role].docker_command));
   }
   query.set("point", "dedicated");
+  const invalid = resolveSelection(recipe, query, strategies, taxonomy);
+  assert.equal(invalid.rendering, null);
+  assert.match(invalid.selection.deployment_error, /PD prefill.*4/);
+  query.set("prefill_nodes", "4");
+  query.set("decode_nodes", "4");
   const dedicated = resolveSelection(recipe, query, strategies, taxonomy);
   assert.equal(dedicated.rendering.shared_node, undefined);
-  assert.equal(dedicated.rendering.prefill.node_commands.length, 3);
+  assert.equal(dedicated.rendering.prefill.node_commands.length, 4);
   assert.equal(dedicated.rendering.decode.currentNode, 1);
+});
+
+test("Ascend PD node-count links honor the selected point and never export commands for invalid counts", () => {
+  const recipe = ascendPdRecipe();
+  const preset = recipe.presets.ascend_pd;
+  Object.assign(preset.roles.decode, { data_parallel_lb: "external", allowed_nodes: [4, 5] });
+  preset.points = { default: {}, fixed: { roles: { decode: { nodes: 2 } } } };
+  const page = "https://example.org/test/Ascend-PD";
+  const select = (overrides = {}) => resolveSelection(recipe, new URLSearchParams({ hardware: preset.hardware,
+    strategy: "pd_cluster", preset: "ascend_pd", ...overrides }), strategies, taxonomy);
+  assert.equal(select().rendering.decode.node_commands.length, 4);
+  const expanded = select({ decode_nodes: "5", decode_rank: "4" }).rendering;
+  assert.equal(expanded.decode.currentNode, 4);
+  assert.equal(expanded.decode.node_commands.length, 5);
+  assert.equal(expanded.decode.dpSize, 10);
+  assert.equal(expanded.prefill.node_commands.length, 4);
+  assert.equal(select({ point: "fixed" }).rendering.decode.node_commands.length, 2);
+  for (const override of [{ prefill_nodes: "5" }, { prefill_nodes: "6" }, { decode_nodes: "6" }, { decode_nodes: "5junk" },
+    { decode_nodes: "4.5" }, { decode_nodes: "17" }, { decode_mode: "tp" }, { point: "fixed", decode_nodes: "5" }]) {
+    const rejected = select(override);
+    assert.equal(rejected.rendering, null, JSON.stringify(override));
+    const reason = rejected.selection.deployment_error;
+    assert.match(reason, /PD (prefill|decode):/);
+    const md = selectionMarkdown(recipe, rejected, { strategies, taxonomy, urls: { page, json: page + ".json" } });
+    assert.ok(md.includes(reason));
+    assert.doesNotMatch(md, /vllm serve|docker run/);
+  }
 });
 
 test("a dedicated PD point exports its device selection for each node in JSON and Markdown", () => {

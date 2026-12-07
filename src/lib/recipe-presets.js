@@ -51,6 +51,7 @@
 // topology together with its flags.
 
 export const BASELINE = "baseline";
+export const MAX_PD_NODES = 16;
 const ROLES = ["prefill", "decode"];
 
 const presetApplies = (p, hwId, strategyName, variantKey) =>
@@ -117,7 +118,7 @@ function mergeDelta(a = {}, b = {}) {
   if (env) out.env = env;
   if (remove) out.remove_args = remove;
   if (json) out.json_args = json;
-  for (const k of ["nodes", "parallelism", "tp", "pp", "pcp", "data_parallel_lb", "devices"]) if (b[k] !== undefined) out[k] = b[k];
+  for (const k of ["nodes", "allowed_nodes", "parallelism", "tp", "pp", "pcp", "data_parallel_lb", "devices"]) if (b[k] !== undefined) out[k] = b[k];
   return out;
 }
 
@@ -141,6 +142,11 @@ export function effectivePreset(preset, pointKey, inheritedRoleMode, hardwareDev
       const baseRole = preset.roles?.[role];
       const pointRole = pt.roles?.[role];
       const merged = mergeDelta(baseRole, pointRole);
+      // A different layout needs its own qualified node counts.
+      if (pointRole?.allowed_nodes === undefined && (changesSharing
+        || ["nodes", "parallelism", "tp", "pp", "pcp", "data_parallel_lb", "devices"].some((field) => pointRole?.[field] !== undefined))) {
+        delete merged.allowed_nodes;
+      }
       // A shared point derives both device lists from the host. Keep an explicit
       // list on the point so validation can report the incompatible declaration.
       if (changesSharing && out.shared_node && pointRole?.devices === undefined) delete merged.devices;
@@ -161,6 +167,33 @@ export function effectivePreset(preset, pointKey, inheritedRoleMode, hardwareDev
     }
   }
   return out;
+}
+
+/** The authored node counts of a dedicated Ascend PD preset or point. */
+export function ascendPdNodePolicy(preset, hwProfile, strategyName) {
+  if (strategyName !== "pd_cluster" || hwProfile?.brand !== "Huawei" || !preset || preset.shared_node) return null;
+  if (preset.select?.pd_router !== "ascend" || preset.select?.pd_connector !== "mooncake_ascend") return null;
+  const roles = ROLES.flatMap((role) => {
+    const { nodes, allowed_nodes, parallelism } = preset.roles?.[role] || {};
+    return Number.isInteger(nodes) ? [[role, { nodes, allowedNodes: allowed_nodes ?? [nodes], parallelism }]] : [];
+  });
+  return roles.length ? Object.fromEntries(roles) : null;
+}
+
+export function validateAscendPdNodes(policy, pools) {
+  for (const [role, { allowedNodes, parallelism }] of Object.entries(policy || {})) {
+    const selection = pools?.[role];
+    const nodes = isObj(selection) ? selection.nodes : selection;
+    if (nodes != null) {
+      const count = typeof nodes === "string" && /^[1-9]\d*$/.test(nodes) ? Number(nodes) : nodes;
+      if (!Number.isInteger(count) || !allowedNodes.includes(count)) {
+        throw new RangeError(`PD ${role}: allowed node counts for the selected preset or point are ${allowedNodes.join(", ")}.`);
+      }
+    }
+    if (parallelism && selection?.parallelism != null && selection.parallelism !== parallelism) {
+      throw new RangeError(`PD ${role}: the selected preset or point uses ${parallelism.toUpperCase()} parallelism.`);
+    }
+  }
 }
 
 /** `image` as an object: { vllm?, dynamo?, pip?, model_revision? }. */
@@ -474,10 +507,24 @@ export function validatePresets(recipe, taxonomy, strategyIds, kvStoreIds = [], 
         }
       }
     };
+    const checkAllowedNodes = (effective, at) => {
+      for (const [role, d] of Object.entries(effective.roles || {})) {
+        if (d.allowed_nodes === undefined) continue;
+        const field = `${at}.roles.${role}.allowed_nodes`;
+        const policy = ascendPdNodePolicy(effective, taxonomy?.hardware_profiles?.[p.hardware], p.strategy);
+        if (!policy?.[role] || role !== "decode" || d.parallelism !== "dep" || d.data_parallel_lb !== "external"
+          || !Number.isInteger(d.tp) || (d.pp ?? 1) !== 1 || (d.pcp ?? 1) !== 1) {
+          errors.push(`${field}: requires a dedicated Ascend external DEP Decode role with explicit nodes and TP, PP1 and PCP1`);
+        } else if (!d.allowed_nodes.includes(d.nodes)) {
+          errors.push(`${field}: must include the default node count (${d.nodes})`);
+        }
+      }
+    };
     checkDelta(p, where);
     checkTopology(p, where);
     checkSelect(p.select, `${where}.select`);
     checkRoles(p, where);
+    checkAllowedNodes(p, where);
     const points = presetPoints(p);
     if (points.filter((pt) => pt.default).length > 1) errors.push(`${where}.points: more than one default point`);
     for (const pt of points) {
@@ -487,6 +534,7 @@ export function validatePresets(recipe, taxonomy, strategyIds, kvStoreIds = [], 
       checkTopology(pt, at);
       checkSelect(pt.select, `${at}.select`);
       checkRoles(pt, at);
+      checkAllowedNodes(effectivePreset(p, pt.key, undefined, gpus), at);
     }
   }
   return errors;

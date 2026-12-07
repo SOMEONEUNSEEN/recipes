@@ -9,6 +9,7 @@
 // the build script's validators. SCHEMA.md documents every field.
 
 import { CLIENT_ENDPOINT_PATTERN, CLIENT_RESERVED_BENCHMARK_ARG_PATTERN } from "./recipe-clients.js";
+import { MAX_PD_NODES } from "./recipe-presets.js";
 
 const strings = { type: "array", items: { type: "string" } };
 const envValue = { type: ["string", "number", "boolean"] };
@@ -315,6 +316,8 @@ export function buildRecipeSchema({ taxonomy, strategies }) {
         const jsonArgs = keyed({ pattern: "^--" }, { type: "object" }, "edits to JSON-valued flags: keys to set, null deletes");
         const delta = { args: strings, env: envMap, remove_args: { type: "array", items: { type: "string", pattern: "^--" } }, json_args: jsonArgs };
         const role = obj({ ...delta, nodes: { type: "integer", minimum: 1 }, parallelism: pdMode,
+          allowed_nodes: { type: "array", minItems: 1, uniqueItems: true,
+            items: { type: "integer", minimum: 1, maximum: MAX_PD_NODES } },
           data_parallel_lb: pdDpLb,
           devices: { type: "array", minItems: 1, uniqueItems: true, items: { type: "integer", minimum: 0 } },
           tp: { type: "integer", minimum: 1 }, pp: { type: "integer", minimum: 1 }, pcp: { type: "integer", minimum: 1 } });

@@ -26,7 +26,7 @@ import path from "path";
 import yaml from "js-yaml";
 import Ajv from "ajv";
 import { buildRecipeSchema } from "../src/lib/recipe-schema.js";
-import { BASELINE, effectivePreset, presetImage, presetPoints, presetSelect, resolvePresetKey, validatePresets, withPreset } from "../src/lib/recipe-presets.js";
+import { ascendPdNodePolicy, BASELINE, effectivePreset, presetImage, presetPoints, presetSelect, resolvePresetKey, validatePresets, withPreset } from "../src/lib/recipe-presets.js";
 import { hasExternalModelReference, hasManualModelScopeEnv } from "../src/lib/checkpoint-link.js";
 import { CONTEXT_KINDS, validateContextEntries } from "../src/lib/recipe-context.js";
 import {
@@ -656,7 +656,19 @@ function writePresetRenderings(recipe, hfId, strategies, taxonomy) {
       let pdNodes = null;
       if (deploy === "pd_cluster") {
         pdNodes = pickPdNodes(hwProfile, variant, recipe, strategies, hwId, key, pt?.key, variantKey);
-        if (pdNodes === "skip") continue;
+        const effective = effectivePreset(p, pt?.key,
+          (role) => pdRoleParallelism(recipe, strategies.pd_cluster, role, hwProfile, hwId), hwProfile.gpu_count);
+        const policy = ascendPdNodePolicy(effective, hwProfile, strategy);
+        if (pdNodes === "skip") {
+          if (policy) throw new Error(`Invalid preset ${key}${pt ? ` at point ${pt.key}` : ""} in ${hfId}: could not place the authored PD pools.`);
+          continue;
+        }
+        for (const count of policy?.decode?.allowedNodes || []) {
+          if (count !== policy.decode.nodes) {
+            renderCommand(recipe, variantKey, strategy, hwId, nc, feats, strategies, taxonomy,
+              { ...pdNodes, decode: count }, null, key, pt?.key, true);
+          }
+        }
       } else if (deploy === "multi_node") {
         nc = Math.max(2, nodesForStrategy(recipe, strategy, hwProfile.gpu_count, hwId));
       }

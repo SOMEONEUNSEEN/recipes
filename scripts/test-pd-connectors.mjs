@@ -365,8 +365,11 @@ test("Ascend PD uses the current point's inherited declarations, not another poi
 test("TP/TEP derives its width from the whole pool as PD grows from four to eight nodes", () => {
   const fixture = ascendPdRecipe();
   fixture.compatible_strategies.push("single_node_tep");
-  // A TP hint retained from DEP must not pin a TP/TEP pool's width.
-  fixture.presets.ascend_pd.roles.prefill.tp = 8;
+  // The legacy strategy's DEP TP hint does not pin an unqualified TP/TEP pool.
+  const { prefill, decode } = fixture.presets.ascend_pd.roles;
+  delete prefill.nodes;
+  fixture.strategy_overrides = { pd_cluster: { prefill: { tp: 8 } } };
+  Object.assign(decode, { allowed_nodes: [4, 8], data_parallel_lb: "external" });
   for (const parallelism of ["tp", "tep"]) {
     for (const nodes of [4, 8]) {
       const pools = { prefill: { nodes, rank: nodes - 1, parallelism }, decode: { nodes, rank: nodes - 1, parallelism: "dep" } };
@@ -392,7 +395,7 @@ test("TP/TEP derives its width from the whole pool as PD grows from four to eigh
 test("Ascend DEP uses native external DP modes with every rank and endpoint", () => {
   for (const [nodes, tp] of [[1, 8], [1, 4], [1, 2], [4, 8], [4, 4], [4, 2]]) {
     const fixture = ascendPdRecipe();
-    fixture.presets.ascend_pd.roles.decode.tp = tp;
+    Object.assign(fixture.presets.ascend_pd.roles.decode, { nodes, tp });
     const local = 8 / tp;
     for (let rank = 0; rank < nodes; rank++) {
       const pools = ascendPdPools(rank);
@@ -770,8 +773,11 @@ test("Ascend internal DEP rejects multiple nodes and conflicting final flags", (
   const pools = ascendPdPools();
   pools.decode.nodes = 2; // A reader raises the node count after choosing the preset.
   const run = () => ascend(fixture, 0, "mooncake_ascend", strategies, [], pools);
+  assert.throws(run, /PD decode: allowed node counts.*1/);
+  delete decode.nodes;
   assert.throws(run, { name: "RangeError", message: /^PD decode: .*one dedicated node/ });
 
+  decode.nodes = 1;
   pools.decode.nodes = 1;
   for (const args of [
     ["--data-parallel-hybrid-lb"], ["-dph"], ["--data-parallel-multi-port-external-lb"], ["-dpm"],
@@ -827,4 +833,115 @@ test("PD topology placeholders, role edits and connector selection share the fin
   const inconsistent = ascendPdRecipe();
   inconsistent.presets.ascend_pd.roles.decode.args = ["--tensor-parallel-size", "2"];
   assert.throws(() => ascend(inconsistent), RangeError, "late flags must not disagree with the router and connector topology");
+});
+
+test("Ascend PD validates explicit Mooncake peer sizes after role edits, including a later MultiConnector child", () => {
+  const fixture = ascendPdRecipe();
+  const { prefill, decode } = fixture.presets.ascend_pd.roles;
+  Object.assign(decode, { allowed_nodes: [4, 5], data_parallel_lb: "external" });
+  const selection = ascendPdPools();
+  selection.decode.nodes = 5;
+  const rendered = () => ascend(fixture, 0, "mooncake_ascend", strategies, [], selection);
+  const mooncake = {
+    kv_connector: "MooncakeConnectorV2", kv_role: "kv_consumer",
+    kv_connector_extra_config: { prefill: { pcp_size: 2, dcp_size: 2 }, decode: { dp_size: 8 } },
+  };
+  prefill.args = ["--prefill-context-parallel-size", "2", "--decode-context-parallel-size", "2"];
+  const setDecodeConnector = () => {
+    const config = {
+      kv_connector: "MultiConnector", kv_role: "kv_consumer",
+      kv_connector_extra_config: { connectors: [{ kv_connector: "PreemptOffloadConnector", kv_role: "kv_consumer" }, mooncake] },
+    };
+    decode.args = [`--kv_transfer_config=${JSON.stringify(config)}`];
+  };
+
+  setDecodeConnector();
+  assert.throws(rendered, /PD decode: MooncakeConnectorV2 decode dp_size=8 must match worker size 10/);
+  mooncake.kv_connector_extra_config.decode.dp_size = "{decode_dp_size}";
+  setDecodeConnector();
+  let result = rendered();
+  const transfer = kvCfg(result, "decode").kv_connector_extra_config.connectors[1];
+  assert.deepEqual(transfer.kv_connector_extra_config, {
+    prefill: { pcp_size: 2, dcp_size: 2 }, decode: { dp_size: 10 },
+  });
+  assert.equal(kvCfg(result, "prefill").kv_connector_extra_config.decode.dp_size, 10);
+
+  prefill.args[3] = "4";
+  assert.throws(rendered, /PD decode: MooncakeConnectorV2 prefill dcp_size=2 must match worker size 4/);
+  delete mooncake.kv_connector_extra_config;
+  setDecodeConnector();
+  result = rendered();
+  assert.ok(!Object.hasOwn(kvCfg(result, "decode").kv_connector_extra_config.connectors[1], "kv_connector_extra_config"));
+});
+
+test("Ascend PD expands the launch host per physical node and only as a host argument", () => {
+  const fixture = ascendPdRecipe();
+  const { prefill, decode } = fixture.presets.ascend_pd.roles;
+  prefill.args = ["--host", "{pd_node_host}"];
+  decode.args = ["--host={pd_node_host}", "--served-model-name", "{pd_node_host}"];
+  const result = renderAscendPreset(fixture);
+  for (const role of ["prefill", "decode"]) {
+    for (const node of result[role].node_commands) {
+      const host = `$${role.toUpperCase()}_NODE_${node.node_rank + 1}`;
+      assert.equal(flag(node.argv, "--host"), host);
+      assert.equal(flag(node.docker_argv, "--host"), host);
+      assert.ok(node.command.includes(`--host ${host}`));
+      assert.ok(node.docker_command.includes(`--host ${host}`));
+    }
+  }
+  assert.equal(flag(result.decode.argv, "--served-model-name"), "{pd_node_host}");
+  assert.deepEqual(result.router.argv.filter((arg) => arg.startsWith("$PREFILL_NODE_")), ["$PREFILL_NODE_1"]);
+  const fallback = resolveCommand(fixture, "default", "pd_cluster", "ascend_950dt", [], strategies, taxonomy, [], 1,
+    ascendPdPools(1), {}, null, null, "python", "vllm", "http", null, "ascend_pd", undefined, "nixl");
+  assert.equal(flag(fallback.prefill.argv, "--host"), "$PREFILL_NODE_2");
+  assert.equal(flag(fallback.decode.argv, "--host"), "$DECODE_NODE_2");
+});
+
+test("Ascend PD rejects incompatible DCP and draft TP only when a managed role resizes", () => {
+  const fixture = ascendPdRecipe();
+  const { decode } = fixture.presets.ascend_pd.roles;
+  Object.assign(decode, { allowed_nodes: [4, 5], data_parallel_lb: "external" });
+  const selection = ascendPdPools();
+  const rendered = () => ascend(fixture, 0, "mooncake_ascend", strategies, ["spec_decoding"], selection);
+  decode.args = ["--decode-context-parallel-size", "3"];
+  assert.doesNotThrow(rendered);
+  selection.decode.nodes = 5;
+  assert.throws(rendered, /PD decode: DCP 3 is incompatible with TP 4/);
+  decode.args[1] = "2";
+  decode.json_args["--speculative-config"].draft_tensor_parallel_size = 2;
+  assert.throws(rendered, /PD decode: draft_tensor_parallel_size=2 must be 1 or match TP 4/);
+  decode.json_args["--speculative-config"].draft_tensor_parallel_size = 1;
+  assert.equal(rendered().decode.dpSize, 10);
+  decode.args.push("--headless");
+  assert.throws(rendered, /PD decode: launch flags conflict with the resizable pool topology/);
+  decode.args.splice(-1, 1, "--prefill-context-parallel-size", "2");
+  assert.throws(rendered, /PD decode: --prefill-context-parallel-size conflicts with the role topology/);
+});
+
+test("direct command generation uses authored Ascend PD defaults without a node selection", () => {
+  const fixture = ascendPdRecipe();
+  const result = ascend(fixture, 0, "mooncake_ascend", strategies, [], null);
+  assert.equal(result.prefill.nodes, 4);
+  assert.equal(result.decode.nodes, 4);
+  const selection = ascendPdPools();
+  selection.decode.nodes = "4";
+  assert.equal(ascend(fixture, 0, "mooncake_ascend", strategies, [], selection).decode.nodes, 4);
+  selection.prefill.nodes = 5;
+  assert.throws(() => ascend(fixture, 0, "mooncake_ascend", strategies, [], selection), /PD prefill: allowed node counts.*4/);
+});
+
+test("an allowed Ascend resize requires the active Ascend router and connector", () => {
+  const fixture = ascendPdRecipe();
+  Object.assign(fixture.presets.ascend_pd.roles.decode, { allowed_nodes: [4, 5], data_parallel_lb: "external" });
+  const selection = ascendPdPools();
+  const render = (router, connector) =>
+    resolveCommand(fixture, "default", "pd_cluster", "ascend_950dt", [], strategies, taxonomy, [], 1,
+      selection, {}, null, null, "python", router, "http", null, "ascend_pd", undefined, connector);
+  assert.equal(render("vllm", "nixl").decode.nodes, 4);
+  assert.equal(render("ascend", "nixl").decode.nodes, 4);
+  selection.decode.nodes = 5;
+  for (const [router, connector] of [["vllm", "nixl"], ["ascend", "nixl"]]) {
+    assert.throws(() => render(router, connector), /PD decode: resizing requires Ascend Router and Mooncake/);
+  }
+  assert.equal(render("ascend", "mooncake_ascend").decode.dpSize, 10);
 });

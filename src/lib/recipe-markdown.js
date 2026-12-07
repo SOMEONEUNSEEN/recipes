@@ -314,6 +314,10 @@ function presetSection(recipe, rendering, strategies, origin) {
 // resolved: resolveSelection's result; urls: { page, md, json } (absolute).
 export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls }) {
   const { rendering, options, selection } = resolved;
+  if (!rendering && selection.deployment_error) {
+    return [`# ${recipe.hf_id} — vLLM serving recipe`, "", selection.deployment_error, "",
+      `- Interactive page: ${urls.page}`, ""].join("\n");
+  }
   const hardwareProfiles = taxonomy.hardware_profiles || {};
   const origin = new URL(urls.page).origin;
   const defaultFeatures = defaultFeaturesFor(recipe, selection.hardware, selection.variant);

@@ -4,7 +4,7 @@
 // same thing wherever it is read.
 
 import { checkpointLink } from "./checkpoint-link.js";
-import { effectivePreset, presetPoints, presetSelect, resolvePresetKey, withPreset } from "./recipe-presets.js";
+import { ascendPdNodePolicy, effectivePreset, presetPoints, presetSelect, resolvePresetKey, validateAscendPdNodes, withPreset } from "./recipe-presets.js";
 import { ADVANCED_OPTIONS } from "./advanced-options.js";
 import { SELECTION_PARAMS } from "./selection-params.js";
 import { selectPdDecode } from "./pd-decode-selection.js";
@@ -166,15 +166,18 @@ export function dockerize(command, argv, env, dockerMeta, port = null, docker = 
 export function pickPdNodes(hwProfile, variant, baseRecipe, strategies, hwId, presetPick = undefined, pointPick = undefined, variantKey = undefined) {
   // The pd_cluster preset this rendering bakes in may own the pools' topology.
   const presetKey = resolvePresetKey(baseRecipe, hwId, "pd_cluster", presetPick, variantKey);
-  const eff = effectivePreset(baseRecipe.presets?.[presetKey], pointPick);
+  const eff = effectivePreset(baseRecipe.presets?.[presetKey], pointPick,
+    (role) => pdRoleParallelism(baseRecipe, strategies?.pd_cluster, role, hwProfile, hwId), hwProfile?.gpu_count);
   if (eff?.shared_node) return { prefill: 1, decode: 1 };
+  const nodePolicy = ascendPdNodePolicy(eff, hwProfile, "pd_cluster");
   const recipe = withPreset(baseRecipe, presetKey, hwId, "pd_cluster", { variantKey, effectivePreset: eff });
   // Authored node counts are part of a PCP, PP or device-selected deployment.
   const roles = ["prefill", "decode"];
   const hasDevices = roles.some((r) => eff?.roles?.[r]?.devices != null);
   const usesPcp = pdRoleValue(recipe, "prefill", "pcp", hwProfile, hwId) > 1;
   const declared = Object.fromEntries(roles.map((r) => [r,
-    usesPcp || hasDevices || pdRoleValue(recipe, r, "pp", hwProfile, hwId) != null ? pdRoleNodes(recipe, r, hwProfile, hwId) : undefined,
+    nodePolicy?.[r]?.nodes ?? (usesPcp || hasDevices || pdRoleValue(recipe, r, "pp", hwProfile, hwId) != null
+      ? pdRoleNodes(recipe, r, hwProfile, hwId) : undefined),
   ]));
   const presetSizesPools = roles.some((r) => eff?.roles?.[r]?.nodes != null);
   const sizesPools = roles.some((r) => declared[r] != null);
@@ -185,6 +188,7 @@ export function pickPdNodes(hwProfile, variant, baseRecipe, strategies, hwId, pr
   const nodesPerRole = nodeVram > 0 && modelVram > 0 ? Math.ceil(modelVram / nodeVram) : 1;
   if (nodesPerRole > 4 && roles.some((r) => declared[r] == null)) return "skip";
   const floored = (role) => {
+    if (nodePolicy?.[role]) return nodePolicy[role].nodes;
     const par = pdRoleParallelism(recipe, strategies?.pd_cluster, role, hwProfile, hwId);
     const devices = eff?.roles?.[role]?.devices;
     const nodes = hasDevices ? pdPoolDefaultNodes(recipe, role, hwProfile, hwId, variant, devices)
@@ -258,6 +262,8 @@ export function renderCommand(recipe, variantKey, strategy, hwId, nodeCount, fea
     // A preset is authored config with nothing to fall back to: fail the build
     // (and the source repo's PR check) rather than drop its rendering.
     if (strict) throw new Error(`Invalid preset ${presetPick}${pointPick ? ` at point ${pointPick}` : ""} in ${recipe.hf_id} (${hwId} / ${strategy}): ${e.message}`);
+    if (opts.out && e instanceof RangeError && strategy === "pd_cluster"
+      && taxonomy.hardware_profiles?.[hwId]?.brand === "Huawei") opts.out.deploymentError = e.message;
     console.warn(`  ⚠ command synthesis failed for ${recipe.hf_id} / ${variantKey} / ${strategy}: ${e.message}`);
     return null;
   };
@@ -781,10 +787,21 @@ export function resolveSelection(recipe, query, strategies, taxonomy) {
   let selectedDeviceRoles;
   let pcpDeployment = null;
   let decodeOptions;
+  let pdRequestError;
   if (strategy === "pd_cluster") {
     const pdPresetKey = resolvePresetKey(recipe, hwId, strategy, presetPick ?? null, variantKey);
-    const eff = effectivePreset(recipe.presets?.[pdPresetKey], pointPick);
+    const eff = effectivePreset(recipe.presets?.[pdPresetKey], pointPick,
+      (role) => pdRoleParallelism(recipe, strategies.pd_cluster, role, hwProfile, hwId), hwProfile.gpu_count);
     const pdRecipe = withPreset(recipe, pdPresetKey, hwId, strategy, { variantKey, effectivePreset: eff });
+    const nodePolicy = ascendPdNodePolicy(eff, hwProfile, strategy);
+    try {
+      validateAscendPdNodes(nodePolicy, {
+        prefill: { nodes: get("prefill_nodes") || null, parallelism: get("prefill_mode") || null },
+        decode: { nodes: get("decode_nodes") || null, parallelism: get("decode_mode") || null },
+      });
+    } catch (error) {
+      pdRequestError = error.message;
+    }
     sharedNode = eff?.shared_node === true;
     selectedDeviceRoles = ["prefill", "decode"].filter((r) => eff?.roles?.[r]?.devices != null);
     if (sharedNode) nodeCount = 1;
@@ -801,8 +818,8 @@ export function resolveSelection(recipe, query, strategies, taxonomy) {
       const parallelism = (r === "prefill" && pcpDeployment?.prefillMode) || (available.includes(par0) ? par0 : fallback);
       const reqNodes = parseIntParam(get(`${r}_nodes`));
       const nodes0 = reqNodes > 0 ? reqNodes : pdPoolDefaultNodes(pdRecipe, r, hwProfile, hwId, variant, devices);
-      const nodesFor = (mode) => sharedNode ? 1 : Math.max(nodes0, nodesForStrategy(recipe, mode, devicesPerNode, hwId));
-      if (r === "decode" && pcpDeployment?.router === "ascend") {
+      const nodesFor = (mode) => sharedNode ? 1 : nodePolicy?.[r] ? nodes0 : Math.max(nodes0, nodesForStrategy(recipe, mode, devicesPerNode, hwId));
+      if (r === "decode" && !nodePolicy?.decode?.parallelism && pcpDeployment?.router === "ascend") {
         decodeOptions = { modes: available, defaultMode: defPar, nodesFor };
       }
       const rank = parseIntParam(get(`${r}_rank`));
@@ -833,7 +850,7 @@ export function resolveSelection(recipe, query, strategies, taxonomy) {
     : "not offered for this hardware and node count");
   if (strategies[strategy]?.deploy_type === "multi_node") note("nodes", get("nodes"), nodeCount, "not a node count this hardware offers");
   const applied = {};
-  const rendering = renderCommand(
+  const rendering = pdRequestError ? null : renderCommand(
     recipe, variantKey, strategy, hwId, nodeCount, features, strategies, taxonomy, pdNodes,
     kvOffload || null, presetPick, pointPick, false,
     {
@@ -897,6 +914,7 @@ export function resolveSelection(recipe, query, strategies, taxonomy) {
       frontend: applied.frontend ?? frontend, kv_offload: applied.kvOffload || null, pd: pdNodes,
       pd_router: strategy === "pd_cluster" ? applied.pdRouter ?? pdRouter : undefined,
       preset: rendering?.preset ?? null, point: rendering?.preset_point ?? null,
+      ...((pdRequestError || applied.deploymentError) && { deployment_error: pdRequestError || applied.deploymentError }),
       adjusted,
     },
     rendering,
