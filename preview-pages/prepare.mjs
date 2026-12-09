@@ -24,6 +24,7 @@ execFileSync("git", ["diff", "--exit-code", renderer, "HEAD", "--", "src", "scri
 const provenance = { renderer: repo + "/recipes/commit/" + renderer, source: repo + "/vllm-ascend/tree/" + lock.sha + "/recipes" };
 const taxonomy = loadTaxonomy();
 const strategies = loadStrategies();
+fs.cpSync("public/platform-logos", out + "/platform-logos", { recursive: true });
 const examples = [], models = {};
 for (const recipe of getAllRecipes()) {
   for (const [key, preset] of Object.entries(recipe.presets || {})) {
