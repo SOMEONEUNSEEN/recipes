@@ -1,0 +1,18 @@
+{
+  "v0.34.0-r1": {
+    "vllm": {
+      "sha": "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca",
+      "ref": "v0.34.0",
+      "tree_sha": "a9525f8e29245eee48a19ab56cecfef57f5ada59",
+      "repo": "vllm-project/vllm",
+      "path": "recipes"
+    },
+    "vllm-ascend": {
+      "sha": "f76408ca5744871adfe43a15a31a458d973b45fd",
+      "ref": "v0.34.0rc1",
+      "tree_sha": "179fdafb55c7bf8c418d17127576f88631d09540",
+      "repo": "vllm-project/vllm-ascend",
+      "path": "recipes"
+    }
+  }
+}

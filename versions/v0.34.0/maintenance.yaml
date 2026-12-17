@@ -1,0 +1,11 @@
+runtime: v0.34.0
+state: active
+sources:
+  vllm:
+    mode: track
+    repo: SOMEONEUNSEEN/vllm
+    ref: codex/recipes/v0.34.0
+  vllm-ascend:
+    mode: track
+    repo: SOMEONEUNSEEN/vllm-ascend
+    ref: codex/recipes/v0.34.0

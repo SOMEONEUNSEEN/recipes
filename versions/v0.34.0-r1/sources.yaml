@@ -1,0 +1,23 @@
+schema_version: 1
+frozen: true
+default_channel: v0.34.0-r1
+channels:
+  v0.34.0-r1:
+    vllm:
+      repo: vllm-project/vllm
+      ref: v0.34.0
+      path: recipes
+      role: core
+      scope:
+        exclude_tasks:
+          - omni
+        exclude_brands:
+          - Huawei
+    vllm-ascend:
+      repo: vllm-project/vllm-ascend
+      ref: v0.34.0rc1
+      path: recipes
+      role: overlay
+      scope:
+        brands:
+          - Huawei

@@ -10,6 +10,13 @@ export const states = ["active", "fixes-only", "archived"];
 export const hash = data => createHash("sha256").update(data).digest("hex");
 export const inputsHash = (config, lock) => hash(JSON.stringify([config, lock]));
 
+// Exclude publication metadata (id, resolution time, parent) so a rolled-back
+// tree cannot be silently reintroduced by a poll under a fresh revision ID.
+export function buildIdentity({ manifest, lock }) {
+  const trees = Object.entries(lock[manifest.id]).map(([name, pin]) => [name, pin.tree_sha]).sort();
+  return hash(JSON.stringify([manifest.renderer, trees, manifest.excluded]));
+}
+
 export function readRelease(dir) {
   const read = file => fs.readFileSync(path.join(dir, file), "utf8");
   const config = yaml.load(read("sources.yaml"));
@@ -42,7 +49,7 @@ export function readRelease(dir) {
 
 // Publication generation is independent of the revision number. Rolling back
 // to r1 must invalidate a candidate built before r2 was withdrawn.
-export function advance(catalog, manifest, { action, generation, origin, digest }) {
+export function advance(catalog, manifest, { action, generation, origin, digest, identity }) {
   const next = structuredClone(catalog);
   const { version, id, coverage, excluded } = manifest;
   const line = next.channels[version] ?? { generation: 0, state: "active" };
@@ -55,11 +62,11 @@ export function advance(catalog, manifest, { action, generation, origin, digest 
   } else if (action === "promote") {
     if (prior && (prior.origin || id !== line.current || prior.digest !== digest)) throw new Error("Immutable revision");
     if (!prior && manifest.generation !== generation) throw new Error("Stale candidate");
-    if (line.hold && next.revisions[line.hold]?.digest === digest) throw new Error("Withdrawn build");
+    if (line.hold && next.revisions[line.hold]?.identity === identity) throw new Error("Withdrawn build");
     if (origin === next.latest || Object.values(next.revisions).some(r => r.origin === origin)) {
       throw new Error("Origin already assigned");
     }
-    next.revisions[id] = { version, origin, coverage, excluded, digest };
+    next.revisions[id] = { version, origin, coverage, excluded, digest, identity };
     delete line.hold;
   } else if (action === "stable") {
     if (line.current !== id || !prior?.origin || prior.coverage !== "full") throw new Error("Ineligible stable revision");
@@ -71,7 +78,9 @@ export function advance(catalog, manifest, { action, generation, origin, digest 
     if (next.stable === line.current && action === "rollback") next.stable = null;
     line.current = id;
   }
-  line.generation++;
+  // Attaching an origin to an already-approved seed does not change its
+  // inputs. Candidates built against that seed stay valid.
+  if (!(action === "promote" && prior && !prior.origin)) line.generation++;
   next.channels[version] = line;
   return next;
 }

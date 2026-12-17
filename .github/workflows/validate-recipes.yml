@@ -1,7 +1,7 @@
 # Reusable check for repositories that host recipes (vllm-project/vllm's
 # recipes/, later vllm-omni and vllm-ascend). A caller's pull_request workflow
-# runs it against this renderer's main, so a recipe change is validated exactly
-# as the bump-sources lock bump will validate it after merge:
+# uses the current renderer on main. On a maintenance PR, the *base branch*
+# selects the controller's approved revision, renderer and other source pins.
 #
 #   jobs:
 #     validate:
@@ -26,9 +26,26 @@ on:
         default: recipes
         type: string
       renderer-ref:
-        description: "vllm-project/recipes ref to validate against"
+        description: "Trusted Recipes controller ref (also the renderer for main)"
         default: main
         type: string
+      renderer-repo:
+        description: "Trusted Recipes repository for the controller and pinned renderer"
+        default: vllm-project/recipes
+        type: string
+      recipe-version:
+        description: "Optional target channel, e.g. v0.34.0. Must agree with the PR base."
+        type: string
+    outputs:
+      controller:
+        description: "Exact Recipes controller commit (also the renderer on main)"
+        value: ${{ jobs.validate.outputs.controller }}
+      renderer:
+        description: "Pinned maintenance renderer commit, empty on main"
+        value: ${{ jobs.validate.outputs.renderer }}
+      revision:
+        description: "Resolved maintenance revision, empty on main"
+        value: ${{ jobs.validate.outputs.revision }}
 
 permissions:
   contents: read
@@ -38,6 +55,10 @@ jobs:
     name: Validate
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      controller: ${{ steps.controller.outputs.commit }}
+      renderer: ${{ steps.target.outputs.renderer }}
+      revision: ${{ steps.target.outputs.revision }}
     steps:
       - name: Check out the recipes under review
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -46,10 +67,11 @@ jobs:
           sparse-checkout: ${{ inputs.path }}
           persist-credentials: false
 
-      - name: Check out the renderer
+      - name: Check out the Recipes controller
+        id: controller
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          repository: vllm-project/recipes
+          repository: ${{ inputs.renderer-repo }}
           ref: ${{ inputs.renderer-ref }}
           path: renderer
           persist-credentials: false
@@ -68,9 +90,53 @@ jobs:
         working-directory: renderer
         run: pnpm install --frozen-lockfile
 
+      - name: Resolve maintenance inputs
+        id: target
+        if: inputs.recipe-version || (github.base_ref || github.ref_name) != 'main'
+        working-directory: renderer
+        env:
+          SOURCE: ${{ inputs.source }}
+          VERSION: ${{ inputs.recipe-version }}
+          BASE_REF: ${{ github.base_ref || github.ref_name }}
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
+          import { resolveReleaseTarget } from "./scripts/lib/release-inputs.mjs";
+          const { SOURCE, VERSION, BASE_REF, GITHUB_REPOSITORY } = process.env;
+          const target = resolveReleaseTarget({
+            root: process.cwd(), source: SOURCE, version: VERSION, baseRef: BASE_REF, repository: GITHUB_REPOSITORY,
+          });
+          if (target) {
+            console.log("renderer=" + target.manifest.renderer);
+            console.log("revision=" + target.manifest.id);
+          }
+          JS
+
+      - name: Check out the approved renderer
+        if: steps.target.outputs.renderer
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ inputs.renderer-repo }}
+          ref: ${{ steps.target.outputs.renderer }}
+          path: pinned-renderer
+          persist-credentials: false
+
+      - name: Install pinned renderer dependencies
+        if: steps.target.outputs.renderer
+        working-directory: pinned-renderer
+        run: pnpm install --frozen-lockfile
+
       - name: Validate
         working-directory: renderer
         env:
           SOURCE: ${{ inputs.source }}
           SOURCE_DIR: ${{ github.workspace }}/source/${{ inputs.path }}
-        run: node scripts/validate-source.mjs --source "$SOURCE" --dir "$SOURCE_DIR"
+          REVISION: ${{ steps.target.outputs.revision }}
+        run: |
+          if [ -n "$REVISION" ]; then
+            controller=$PWD
+            cd ../pinned-renderer
+            node "$controller/scripts/validate-source.mjs" --source "$SOURCE" --dir "$SOURCE_DIR" \
+              --release-dir "$controller/versions/$REVISION"
+          else
+            node scripts/validate-source.mjs --source "$SOURCE" --dir "$SOURCE_DIR"
+          fi

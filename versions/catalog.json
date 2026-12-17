@@ -2,6 +2,32 @@
   "schema_version": 1,
   "latest": null,
   "stable": null,
-  "channels": {},
-  "revisions": {}
+  "channels": {
+    "v0.34.0": {
+      "current": "v0.34.0-r1",
+      "generation": 1,
+      "state": "active"
+    },
+    "v0.35.0": {
+      "current": "v0.35.0-r1",
+      "generation": 1,
+      "state": "active"
+    }
+  },
+  "revisions": {
+    "v0.34.0-r1": {
+      "version": "v0.34.0",
+      "origin": null,
+      "coverage": "partial",
+      "excluded": [],
+      "digest": "9d5150d589c67bfc56735a7f4c46cc665f02258c20dca3a00b6b6062285f6624"
+    },
+    "v0.35.0-r1": {
+      "version": "v0.35.0",
+      "origin": null,
+      "coverage": "partial",
+      "excluded": [],
+      "digest": "8ed32f34c95a3ebec6bce7d35c557008fa042d3319e75c4143145ab30ff65150"
+    }
+  }
 }
