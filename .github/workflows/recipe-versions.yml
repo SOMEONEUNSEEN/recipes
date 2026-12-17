@@ -1,0 +1,72 @@
+name: Recipe versions
+
+on:
+  push:
+    branches: [codex/recipe-versions]
+    paths: ["versions/**", "scripts/**", "src/**", ".github/workflows/recipe-versions.yml"]
+  pull_request:
+    paths: ["versions/**", "scripts/*version*.mjs", "scripts/lib/*release*.mjs", ".github/workflows/recipe-versions.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recipe-versions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      revisions: ${{ steps.matrix.outputs.revisions }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node scripts/recipe-versions.mjs check
+      - run: pnpm run test:versions
+      - name: Include the pilot revisions and pending candidates
+        id: matrix
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
+          import fs from "node:fs";
+          import { REVISION } from "./scripts/lib/releases.mjs";
+          const ids = fs.readdirSync("versions").filter(id => REVISION.test(id));
+          console.log("revisions=" + JSON.stringify(ids));
+          JS
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ${{ fromJSON(needs.check.outputs.revisions) }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and verify locked content in isolation
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          node scripts/recipe-versions.mjs build --id "$REVISION" \
+            --catalog http://127.0.0.1:4300 --origin http://127.0.0.1:4334
+          node -e 'const r = require("./" + process.argv[1]); console.log(r.id, r.digest, r.artifacts_sha256)' \
+            .releases/"$REVISION"-*/public/release.json >> "$GITHUB_STEP_SUMMARY"

@@ -44,8 +44,16 @@ if (action === "check") {
   const read = dir => JSON.parse(fs.readFileSync(path.join(dir, "artifacts.json")));
   const before = read(args.from);
   const after = read(args.to);
+  const withoutSource = (dir, name) => {
+    const recipe = JSON.parse(fs.readFileSync(path.join(dir, "public", name)));
+    if (recipe.source?.repo) delete recipe.source;
+    return JSON.stringify(recipe);
+  };
   for (const name of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
-    if (before[name] !== after[name]) console.log(!before[name] ? "+" : !after[name] ? "-" : "M", name);
+    if (before[name] === after[name]) continue;
+    if (!before[name]) console.log("+", name);
+    else if (!after[name]) console.log("-", name);
+    else console.log(withoutSource(args.from, name) === withoutSource(args.to, name) ? "source" : "M", name);
   }
 } else if (action === "init-local") {
   fs.mkdirSync(".releases", { recursive: true });

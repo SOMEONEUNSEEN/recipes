@@ -51,7 +51,7 @@ export function buildRelease(dir, { manifest, lock }, { catalog, origin, web }) 
   const root = fs.mkdtempSync(path.resolve(".releases", id + "-"));
   const file = (...parts) => path.join(root, ...parts);
   const tar = file("renderer.tar");
-  execFileSync("git", ["archive", "--format=tar", "-o", tar, renderer]);
+  execFileSync("git", ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", tar, renderer]);
   execFileSync("tar", ["--exclude=.claude", "-xf", tar], { cwd: root });
   fs.unlinkSync(tar);
   for (const name of ["sources.yaml", "sources.lock.json"]) fs.copyFileSync(path.join(dir, name), file(name));
