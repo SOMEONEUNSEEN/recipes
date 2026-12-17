@@ -85,3 +85,33 @@ test("another writer cannot be overwritten while a deployment is being verified"
   assert.throws(() => writeCatalog(file, "old", {}), /changed/);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), base);
 });
+
+test("binding a seed keeps its pending candidate valid and stable is an explicit decision", async () => {
+  const seed = structuredClone(base);
+  seed.revisions[id].origin = null;
+  seed.revisions[id].digest = previous.digest;
+  const bound = advance(seed, previous.manifest, {
+    action: "promote", generation: 1, origin: "https://seed.example.org", digest: previous.digest,
+  });
+  assert.equal(bound.channels[version].generation, 1);
+  const release = await update();
+  const full = { ...release.manifest, coverage: "full" };
+  const next = advance(bound, full, { action: "promote", generation: 1, origin: "https://new.example.org" });
+  assert.equal(next.stable, null);
+  const stable = advance(next, full, { action: "stable", generation: 2 });
+  assert.equal(stable.stable, second);
+  assert.equal(advance(stable, previous.manifest, { action: "rollback", generation: 3 }).stable, null);
+});
+
+test("a newly approved source can join a partial release without replacing other source pins", async () => {
+  const name = "vllm-metal";
+  const grants = { ...previous.config.channels[id], [name]: {
+    repo: "vllm-project/vllm-metal", path: "recipes", role: "overlay", scope: { brands: ["Apple"] },
+  } };
+  const expanded = { ...policy, sources: { ...policy.sources, [name]: { mode: "pinned", ref: "v1.0.0" } } };
+  const release = await candidate({ ...args, grants, policy: expanded, sources: [name] },
+    async () => ({ sha: "a".repeat(40), tree_sha: "b".repeat(40) }));
+  assert.deepEqual(release.config.channels[second][name].scope, grants[name].scope);
+  assert.deepEqual(release.lock[second].vllm, previous.lock[id].vllm);
+  assert.equal(release.manifest.coverage, "partial");
+});

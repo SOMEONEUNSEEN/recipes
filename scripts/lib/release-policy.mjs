@@ -42,10 +42,10 @@ export async function candidate({ id, policy, line, previous, grants, renderer, 
   if (!targets?.length && renderer === prior?.renderer && !excluded) throw new Error("Select a source to update");
   let changed = !prior || renderer !== prior.renderer || !!excluded;
   for (const name of targets || []) {
-    const grant = prior ? specs[name] : grants[name];
+    const grant = specs[name] ?? grants?.[name];
     const input = policy.sources[name];
     if (!grant || grant.local || !input?.ref || !["track", "pinned"].includes(input.mode) ||
-        (prior && input.mode !== "track")) throw new Error(`Cannot advance ${name}`);
+        (pins[name] && input.mode !== "track")) throw new Error(`Cannot advance ${name}`);
     const repo = input.repo || grant.repo;
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split("/")[1] !== grant.repo.split("/")[1]) {
       throw new Error(`Invalid source repository for ${name}`);
@@ -61,7 +61,7 @@ export async function candidate({ id, policy, line, previous, grants, renderer, 
   const config = { schema_version: 1, frozen: true, default_channel: id, channels: { [id]: specs } };
   const lock = { [id]: pins };
   const runtime_sha = prior?.runtime_sha || (await resolve(grants.vllm.repo, version, grants.vllm.path)).sha;
-  const omitted_sources = prior?.omitted_sources || Object.keys(grants).filter(name => !specs[name]);
+  const omitted_sources = Object.keys(grants ?? {}).filter(name => !specs[name]);
   const manifest = {
     id, version, runtime_sha, renderer, generation: line?.generation ?? 0,
     coverage: policy.coverage === "full" ? "full" : "partial", omitted_sources,

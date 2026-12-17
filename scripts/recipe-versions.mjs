@@ -15,6 +15,7 @@ const { positionals: [action], values: args } = parseArgs({
     id: { type: "string" }, renderer: { type: "string" }, source: { type: "string", multiple: true },
     origin: { type: "string" }, catalog: { type: "string" }, generation: { type: "string" },
     fixes: { type: "boolean" }, web: { type: "boolean" }, exclude: { type: "string", multiple: true },
+    poll: { type: "boolean" },
     from: { type: "string" }, to: { type: "string" }, local: { type: "boolean" },
   },
 });
@@ -66,13 +67,26 @@ if (action === "check") {
   const policy = policyFor(version, line);
   if (action === "create") {
     if (fs.existsSync(path.join("versions", id))) throw new Error("Choose a new revision ID");
+    if (args.poll && (policy.state !== "active" || args.source || args.renderer || args.exclude || !line)) {
+      throw new Error("Polling requires an existing active channel and no manual overrides");
+    }
     const previous = line && loadRevision(catalog, line.current);
     const grants = yaml.load(fs.readFileSync("sources.yaml", "utf8")).channels.latest;
+    const sources = args.poll
+      ? Object.keys(policy.sources).filter(name => policy.sources[name].mode === "track")
+      : args.source;
+    if (args.poll && !sources.length) {
+      console.log("No tracking refs");
+      process.exit(0);
+    }
     const result = await candidate({
-      id, line, policy, previous, grants, sources: args.source, fixes: args.fixes,
+      id, line, policy, previous, grants, sources, fixes: args.fixes,
       renderer: args.renderer, excluded: args.exclude,
     });
     if (result) {
+      if (line?.hold && catalog.revisions[line.hold]?.identity === buildIdentity(result)) {
+        throw new Error("Withdrawn build");
+      }
       storeCandidate(result);
       console.log(`Created ${id}. Its alias is unchanged.`);
     } else console.log("No recipe changes");

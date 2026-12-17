@@ -12,6 +12,7 @@
     "content:watch": "node scripts/assemble-content.mjs --watch",
     "content:update": "node scripts/sync-sources.mjs --update",
     "versions": "node scripts/recipe-versions.mjs",
+    "demo:versions": "node scripts/demo-versions.mjs",
     "test:versions": "node --test scripts/test-version*.mjs",
     "test:smg-pd": "node --test scripts/test-smg-pd.mjs",
     "test:pd-connectors": "node --test scripts/test-pd-connectors.mjs",
