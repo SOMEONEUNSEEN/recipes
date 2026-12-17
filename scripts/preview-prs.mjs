@@ -8,8 +8,8 @@
  *
  * A preview branch `preview/<source>-pr-<N>` starts at the trusted renderer for
  * the PR base (this HEAD on main, a pinned SHA on a maintenance branch).
- * Its lock pins the source to the PR head (`ref` is unchanged, so sync-sources
- * fetches the pinned commit as usual) and `public/preview.json`. With `--pr`
+ * Its lock pins the source to the PR head, with the base from trusted policy,
+ * and `public/preview.json` records the candidate inputs. With `--pr`
  * (what the source repo dispatches on each PR event) only those PRs are handled,
  * and a closed PR's branch is deleted. Without it, every open PR carrying
  * `--label` gets a branch, and branches of closed or unlabeled PRs are deleted.
@@ -33,7 +33,7 @@ import { validateReleaseBuild } from "./lib/build-release.mjs";
 const args = parseArgs(process.argv.slice(2));
 const source = args.source;
 if (!source) {
-  console.error("usage: preview-prs.mjs --source <name> [--label <label>] [--max <n>] [--pr <n,n>] [--dry-run]");
+  console.error("usage: preview-prs.mjs --source <name> [--repo <owner/name>] [--label <label>] [--max <n>] [--pr <n,n>] [--dry-run]");
   process.exit(2);
 }
 const label = args.label || "recipe";
@@ -91,13 +91,13 @@ async function previewMatches(branch, candidate) {
     { raw: true, allow404: true });
   if (!data) return false;
   const marker = JSON.parse(data);
-  if (candidate.identity) return marker.identity === candidate.identity;
+  if (candidate.identity) return Object.entries(candidate).every(([key, value]) => marker[key] === value);
   return !marker.identity && marker.tree_sha === candidate.tree_sha;
 }
 
 const base = git("rev-parse", "HEAD");
 
-function pushPreview(marker, release) {
+async function pushPreview(marker, release) {
   const { pr, sha, tree_sha } = marker;
   const branch = `${prefix}${pr}`;
   const renderer = release?.manifest.renderer ?? base;
@@ -129,13 +129,17 @@ function pushPreview(marker, release) {
     fs.writeFileSync(path.join(tmp, "sources.lock.json"), JSON.stringify(lock, null, 2) + "\n");
     if (release) {
       validateReleaseBuild(tmp, release.manifest);
+      const current = await gh(`/repos/${repo}/pulls/${pr}`);
+      if (current.state !== "open" || current.head.sha !== sha || current.base.ref !== release.baseRef) {
+        throw new Error("PR changed during validation, discarding the stale preview");
+      }
       // Keep the controller's workflows even for older renderer commits.
       preview("restore", "--source", base, "--staged", "--worktree", "--", ".github/workflows");
     }
     fs.writeFileSync(path.join(tmp, MARKER), JSON.stringify(marker, null, 2) + "\n");
     preview("add", "sources.yaml", "sources.lock.json", MARKER);
     preview("commit", "-q", "-s", "-m", `Preview ${repo}#${pr} at ${sha.slice(0, 12)}`);
-    preview("push", "-q", "--force", "origin", `HEAD:refs/heads/${branch}`);
+    git("push", "-q", "--force", "origin", `${preview("rev-parse", "HEAD")}:refs/heads/${branch}`);
   } finally {
     git("worktree", "remove", "--force", tmp);
   }
@@ -200,7 +204,7 @@ for (const pr of wanted) {
   console.log(`  ↑ #${pr} → ${sha.slice(0, 12)} (${subPath}/ ${treeSha.slice(0, 12)}, ${marker.revision || defaultChannel})`);
   if (!dryRun) {
     try {
-      pushPreview(marker, release);
+      await pushPreview(marker, release);
     } catch (error) {
       console.error(`  ✗ #${pr}: ${error.message}`);
       process.exitCode = 1;

@@ -1,0 +1,19 @@
+{
+  "v0.34.0-r2": {
+    "vllm": {
+      "sha": "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca",
+      "ref": "v0.34.0",
+      "tree_sha": "a9525f8e29245eee48a19ab56cecfef57f5ada59",
+      "repo": "vllm-project/vllm",
+      "path": "recipes"
+    },
+    "vllm-ascend": {
+      "repo": "SOMEONEUNSEEN/vllm-ascend",
+      "ref": "codex/recipes/v0.34.0",
+      "path": "recipes",
+      "sha": "020c8db6f3c2943ae7e0e9dbc8d26e354b9a1f32",
+      "tree_sha": "590090a97897b28cec17c6067007fd0aa3e3e6fe",
+      "resolved_at": "2026-12-17T12:41:35.799Z"
+    }
+  }
+}

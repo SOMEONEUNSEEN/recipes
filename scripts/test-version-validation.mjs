@@ -131,14 +131,17 @@ test("release preview identity changes on PR, renderer, source lock and manifest
   }
 });
 
-test("preview dry run obtains the target from the PR base and rejects an unmapped branch", t => {
-  const { root } = fixture(t);
+test("preview dry run checks the PR base, branch marker and fork registration", t => {
+  const { root, resolve, write, policy } = fixture(t);
   const script = fileURLToPath(new URL("./preview-prs.mjs", import.meta.url));
   const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
-  const preview = ref => {
+  const preview = (ref, marker = null, repository = repo) => {
     const mock = `
       globalThis.fetch = async url => {
-        if (url.includes("/git/matching-refs/")) return Response.json([]);
+        if (url.includes("/git/matching-refs/")) {
+          return Response.json(${!!marker} ? [{ ref: "refs/heads/preview/${source}-pr-15" }] : []);
+        }
+        if (url.includes("/contents/public/preview.json")) return Response.json(${JSON.stringify(marker)});
         if (url.endsWith("/pulls/15")) return Response.json({
           state: "open", base: {ref: ${JSON.stringify(ref)}}, head: {sha: "${pr.sha}", ref: "main"}
         });
@@ -146,14 +149,23 @@ test("preview dry run obtains the target from the PR base and rejects an unmappe
         throw new Error("Unexpected URL " + url);
       };`;
     return spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(mock),
-      script, "--source", source, "--pr", String(pr.pr), "--dry-run"], {
+      script, "--source", source, "--pr", String(pr.pr), "--repo", repository, "--dry-run"], {
       cwd: root, encoding: "utf8", env: { ...process.env, RECIPES_SOURCES: "", GIT_DIR: gitDir },
     });
   };
-  const mapped = preview(baseRef);
+  const marker = previewMarker({ ...pr, release: resolve() });
+  const mapped = preview(baseRef, { ...marker, sha: "0".repeat(40) });
   assert.equal(mapped.status, 0, mapped.stderr);
   assert.ok(mapped.stdout.includes(id));
+  assert.match(preview(baseRef, marker).stdout, /inputs unchanged/);
+  assert.match(preview("main", marker).stdout, /latest/);
   const unmapped = preview("releases/unknown");
   assert.notEqual(unmapped.status, 0);
   assert.match(unmapped.stderr, /matches 0/);
+  const fork = "my-org/vllm-ascend";
+  assert.match(preview(baseRef, null, fork).stderr, /Unregistered maintenance repository/);
+  policy.sources[source].repo = fork;
+  write(`versions/${version}/maintenance.yaml`, policy);
+  assert.ok(preview(baseRef, null, fork).stdout.includes(id));
+  assert.match(preview("main", null, fork).stderr, /cannot replace the default channel/);
 });
