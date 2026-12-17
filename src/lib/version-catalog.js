@@ -26,15 +26,18 @@ export function publishedCatalog(input) {
 }
 
 export function readCatalog() {
-  return publishedCatalog(JSON.parse(fs.readFileSync("versions/catalog.json", "utf8")));
+  const local = ".releases/catalog.json";
+  const file = process.env.NODE_ENV === "development" && fs.existsSync(local) ? local : "versions/catalog.json";
+  return publishedCatalog(JSON.parse(fs.readFileSync(file, "utf8")));
 }
 
 export function resolveLink(catalog, requestUrl) {
-  const { pathname, search, origin } = new URL(requestUrl);
+  const { pathname, search } = new URL(requestUrl);
   const [, alias, rest = "/"] = pathname.match(/^\/v\/([a-z0-9.-]+)(\/.*)?$/) || [];
   if (!alias || rest.startsWith("//")) return null;
   const id = alias === "stable" ? catalog.stable : catalog.channels[alias]?.current ?? alias;
-  const target = id === "latest" ? catalog.latest || origin : catalog.revisions[id]?.origin;
+  if (id === "latest" && !catalog.latest) return { id, location: rest + search };
+  const target = id === "latest" ? catalog.latest : catalog.revisions[id]?.origin;
   if (!validOrigin(target)) return null;
   return { id, location: target + rest + search };
 }
