@@ -11,6 +11,10 @@
 # fallback for missed dispatches, since GitHub runs scheduled workflows hours
 # late. Nothing from a PR is run; Vercel reads its recipes as data, the
 # same way it reads them after a lock bump.
+#
+# The GitHub PR base, not a dispatch field, selects the maintenance channel.
+# The trusted controller resolves and validates that channel's locked renderer
+# and inputs before pushing a preview. Only the PR number and source are accepted.
 name: Preview source PRs
 
 on:
@@ -23,9 +27,16 @@ on:
       source:
         description: "Source name in sources.yaml (vllm, vllm-ascend, …); empty = every remote source (vllm with pr)"
         required: false
+      source-repo:
+        description: "Optional maintenance repository registered by the controller (requires source)"
+        required: false
       pr:
         description: "Only these source PR numbers (comma-separated); empty = all labeled PRs"
         required: false
+      dry-run:
+        description: "Show resolved targets without building, pushing or deleting preview branches"
+        type: boolean
+        default: false
 
 # Per source and PR: a group keeps only one pending run, so a shared group would
 # drop dispatches for other PRs that arrive together. A new dispatch for the
@@ -48,13 +59,14 @@ jobs:
         if: github.event_name == 'repository_dispatch'
         run: sleep 120
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: main
+          persist-credentials: ${{ !inputs.dry-run }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: pnpm
@@ -65,7 +77,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE: ${{ github.event.client_payload.source || inputs.source }}
+          SOURCE_REPO: ${{ inputs.source-repo }}
           PR: ${{ github.event.client_payload.pr || inputs.pr }}
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           if [ -n "$PR" ] && ! [[ "$PR" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
             echo "Invalid PR number(s): $PR"
@@ -87,9 +101,16 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          args=()
+          if [ -n "$SOURCE_REPO" ]; then
+            [ -n "$SOURCE" ] || { echo "A maintenance repository requires source"; exit 1; }
+            args+=(--repo "$SOURCE_REPO")
+          fi
+          if [ -n "$PR" ]; then args+=(--pr "$PR"); fi
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
           status=0
           for source in $sources; do
             echo "$source:"
-            node scripts/preview-prs.mjs --source "$source" ${PR:+--pr "$PR"} || status=1
+            node scripts/preview-prs.mjs --source "$source" "${args[@]}" || status=1
           done
           exit $status
