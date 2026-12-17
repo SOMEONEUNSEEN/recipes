@@ -43,6 +43,7 @@ export function contentDir(channel = contentChannel()) {
   if (process.env.RECIPES_CONTENT_DIR) return path.resolve(process.env.RECIPES_CONTENT_DIR);
   const dir = assembledDir(channel);
   if (fs.existsSync(path.join(dir, "models"))) return dir;
+  if (loadSourcesConfig().frozen) throw new Error(`Missing frozen content for ${channel}`);
   // Un-assembled checkout: only this repo's own models/ is visible, which is a
   // partial catalog once any recipe lives in another source repo.
   const sources = loadSourcesConfig().channels?.[channel] || {};

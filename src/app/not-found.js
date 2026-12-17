@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import Link from "next/link";
+import { release } from "@/lib/version-selection";
 import { FileQuestion, GitPullRequest, Search, ExternalLink, BookOpen, Sparkles } from "lucide-react";
 
 // A missed URL here is almost always a model that isn't in the repo yet, not
@@ -17,6 +18,19 @@ export default function NotFound() {
   const looksLikeModel =
     parts.length === 2 && !["_next", "api", "og", "providers"].includes(parts[0]);
   const hfId = looksLikeModel ? `${parts[0]}/${parts[1]}` : "";
+
+  if (release && hfId) {
+    return (
+      <main className="max-w-3xl mx-auto px-4 py-16 space-y-3">
+        <p className="text-xs font-mono text-muted-foreground">404 · {release.id}</p>
+        <h1 className="text-2xl font-bold">Recipe unavailable in this revision</h1>
+        <p className="break-words">
+          <code>{hfId}</code> is missing from {release.id}. Select another version above to look for this model.
+        </p>
+        <Link href="/browse" className="inline-block text-vllm-blue hover:underline">Browse {release.id} recipes</Link>
+      </main>
+    );
+  }
 
   const issueTitle = hfId
     ? `Recipe request: ${hfId}`

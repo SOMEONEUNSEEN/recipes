@@ -39,7 +39,7 @@ export function loadSources() {
       }
     }
   }
-  return { defaultChannel: cfg.default_channel || "latest", channels };
+  return { defaultChannel: cfg.default_channel || "latest", channels, frozen: !!cfg.frozen };
 }
 
 export function loadLock() {

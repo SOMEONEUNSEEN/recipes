@@ -19,34 +19,14 @@ import { execFileSync } from "child_process";
 import {
   CACHE_DIR, cacheDirFor, isRemote, loadLock, loadOverrides, loadSources, parseArgs, writeLock,
 } from "./lib/content-sources.mjs";
+import { normalizedPath, resolveRef } from "./lib/resolve-source.mjs";
 import { gh } from "./lib/github.mjs";
 
 const args = parseArgs(process.argv.slice(2));
-const { defaultChannel, channels } = loadSources();
+const { defaultChannel, channels, frozen } = loadSources();
 const overrides = loadOverrides(args.override);
+if (frozen && (args.update || Object.keys(overrides).length)) throw new Error("Cannot modify frozen inputs");
 const targets = args.all ? Object.keys(channels) : [args.channel || process.env.RECIPES_CHANNEL || defaultChannel];
-
-function normalizedPath(p) {
-  const n = path.posix.normalize(p || ".").replace(/\/$/, "");
-  return n === "." ? "" : n;
-}
-
-// → { sha, tree_sha } for `ref`, where tree_sha identifies the recipe dir.
-async function resolveRef(repo, ref, subPath) {
-  const commit = await gh(`/repos/${repo}/commits/${encodeURIComponent(ref)}`);
-  const sha = commit.sha;
-  const sub = normalizedPath(subPath);
-  if (!sub) return { sha, tree_sha: commit.commit.tree.sha };
-  const parent = path.posix.dirname(sub);
-  const listing = await gh(
-    `/repos/${repo}/contents/${parent === "." ? "" : parent}?ref=${sha}`
-  );
-  const entry = Array.isArray(listing)
-    ? listing.find((e) => e.name === path.posix.basename(sub) && e.type === "dir")
-    : null;
-  if (!entry) throw new Error(`${repo}@${sha.slice(0, 12)} has no directory ${sub}/`);
-  return { sha, tree_sha: entry.sha };
-}
 
 // True when `ref` was force-pushed past the locked commit: the recipe dir is
 // unchanged, but the old commit is no longer in the branch's history and may
@@ -76,7 +56,7 @@ function symlinksUnder(dir, rel = "") {
   return out;
 }
 
-function fetchSource(repo, sha, subPath) {
+function fetchSource(repo, sha, subPath, tree) {
   const dest = cacheDirFor(repo, sha, subPath);
   if (fs.existsSync(dest)) return false;
   fs.mkdirSync(CACHE_DIR, { recursive: true });
@@ -87,6 +67,9 @@ function fetchSource(repo, sha, subPath) {
     git(tmp, "remote", "add", "origin", `https://github.com/${repo}.git`);
     if (sub) git(tmp, "sparse-checkout", "set", "--no-cone", `/${sub}/`);
     git(tmp, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", sha);
+    if (tree && execFileSync("git", ["rev-parse", `FETCH_HEAD:${sub}`], { cwd: tmp, encoding: "utf8" }).trim() !== tree) {
+      throw new Error(`${repo}@${sha}: recipe tree does not match lock`);
+    }
     git(tmp, "checkout", "-q", "FETCH_HEAD");
     fs.rmSync(path.join(tmp, ".git"), { recursive: true, force: true });
     // A source is read as data, but git checks its symlinks out as symlinks,
@@ -136,7 +119,7 @@ for (const channel of targets) {
         console.log(`  ↑ ${label} → ${spec.repo}@${entry.sha.slice(0, 12)}`);
       }
     }
-    const fetched = fetchSource(spec.repo, entry.sha, spec.path);
+    const fetched = fetchSource(spec.repo, entry.sha, spec.path, frozen && entry.tree_sha);
     console.log(`  ${fetched ? "↓" : "✓"} ${label} ${spec.repo}@${entry.sha.slice(0, 12)}`);
   }
   // Drop lock entries for sources removed from (or made local in) sources.yaml.
@@ -149,6 +132,7 @@ for (const channel of targets) {
 }
 
 if (lockChanged) {
+  if (frozen) throw new Error("Frozen lock contains stale entries");
   writeLock(lock);
   console.log("✓ sources.lock.json updated");
 } else {

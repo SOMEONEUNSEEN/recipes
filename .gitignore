@@ -23,3 +23,6 @@ public/*/
 .sources/
 .content/
 sources.local.yaml
+.releases/
+public/release.json
+versions/catalog.json.lock
