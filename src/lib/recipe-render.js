@@ -6,7 +6,7 @@
 import { checkpointLink } from "./checkpoint-link.js";
 import { BASELINE, effectivePreset, isAscendPoolOption, matchingPoolPresets, presetPoints, presetSelect, resolvePresetKey, withPreset } from "./recipe-presets.js";
 import { ADVANCED_OPTIONS } from "./advanced-options.js";
-import { pdInstanceIndex, SELECTION_PARAMS } from "./selection-params.js";
+import { pdInstanceIndex, presetLinkQuery, SELECTION_PARAMS } from "./selection-params.js";
 import { selectPdDecode } from "./pd-decode-selection.js";
 import { pdInstanceTransfer } from "./pd-instances.js";
 import { poolClients, renderRecipeClients } from "./recipe-clients.js";
@@ -309,7 +309,13 @@ export function renderCommand(recipe, variantKey, strategy, hwId, nodeCount, fea
   if (result.frontendRequired) applied.frontend = result.frontendRequired;
   if (result.pdRouter) applied.pdRouter = result.pdRouter;
   if (applied.pdConnector === "mooncake_ascend") applied.pdConnector = result.kvConnector?.selected ?? null;
-  if (opts.out) Object.assign(opts.out, applied);
+  if (opts.out) Object.assign(opts.out, applied, {
+    // Keep the effective values for strict links. The requested sizes and
+    // instance index can be clamped or dropped during command synthesis.
+    effectiveDcp: result.pdLaunch ? result.decode.dcp ?? 1 : result.dcp?.selected || 1,
+    kvInstance: result.deployType === "kv_store_lb" ? result.currentInstance : undefined,
+    pdTransport: result.transport,
+  });
   if (strict && sel.pd_router === "ascend" && result.routerUnavailableReason) {
     throw new Error(`Invalid preset ${presetPick}${pointPick ? ` at point ${pointPick}` : ""} in ${recipe.hf_id} (${hwId} / ${strategy}): ${result.routerUnavailableReason}`);
   }
@@ -740,7 +746,19 @@ export function requestedPoolPreset(recipe, hwId, variant, backend, pick, strate
   return matches.length === 1 ? matches[0].key : null;
 }
 
-export function resolveSelection(recipe, query, strategies, taxonomy, { poolInputs } = {}) {
+// A generic multi-node link starts at two nodes. Strict pages must link to
+// the actual hardware floor instead of relying on the builder to increase it.
+export function recipePresetQuery(recipe, key, profiles, point = null) {
+  const preset = recipe.presets[key];
+  const query = presetLinkQuery(key, preset, point);
+  if (!profiles || !preset.strategy?.startsWith("multi_node_")) return query;
+  const floor = nodesForStrategy(recipe, preset.strategy, profiles[preset.hardware]?.gpu_count, preset.hardware);
+  const params = new URLSearchParams(query);
+  if (Number(params.get("nodes")) < floor) params.set("nodes", String(floor));
+  return params.toString();
+}
+
+export function resolveSelection(recipe, query, strategies, taxonomy, { poolInputs, versioned = false } = {}) {
   const get = (k) => query.get(k);
   const linked = new Set(SELECTION_PARAMS.filter((k) => get(k) != null));
   const profiles = taxonomy.hardware_profiles || {};
@@ -1043,6 +1061,7 @@ export function resolveSelection(recipe, query, strategies, taxonomy, { poolInpu
       ...(rendering?.pd_launch?.pool_mode && { pool_mode: rendering.pd_launch.pool_mode }),
       pd_router: strategy === "pd_cluster" ? applied.pdRouter ?? pdRouter : undefined,
       preset: rendering?.preset ?? null, point: rendering?.preset_point ?? null,
+      ...(versioned && { dcp: applied.effectiveDcp, kv_instance: applied.kvInstance, pd_transport: applied.pdTransport }),
       adjusted,
     },
     rendering,

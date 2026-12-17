@@ -12,12 +12,12 @@ import { getProviderLogo, getProviderLogoClass } from "@/lib/providers";
 import { CommandBuilder } from "@/components/recipes/CommandBuilder";
 import { CommandFallback } from "@/components/recipes/CommandFallback";
 import { CopyPage } from "@/components/recipes/CopyPage";
-import { resolveSelection } from "@/lib/recipe-render";
+import { recipePresetQuery, resolveSelection } from "@/lib/recipe-render";
+import { pageQuery, release, versionDifferences } from "@/lib/version-selection";
 import { vllmVersionLink } from "@/lib/command-synthesis";
 import { GuideLinks } from "@/components/recipes/GuideLinks";
 import { ReferenceTabs } from "@/components/recipes/ConfigSections";
 import { whenLabels } from "@/lib/recipe-context";
-import { presetLinkQuery } from "@/lib/selection-params";
 import { DeployDialog } from "@/components/recipes/DeployDialog";
 import { HuggingFaceIcon } from "@/components/icons/PlatformLogos";
 import { OmniMark } from "@/components/icons/OmniMark";
@@ -133,13 +133,18 @@ export default async function RecipePage({ params, searchParams }) {
     // `?variant=default` is redundant — the builder already opens on the
     // default variant, so a default-variant checkpoint lands on a clean URL.
     if (v) {
+      if (release) {
+        const query = pageQuery(await searchParams);
+        if (!query.has("variant")) query.set("variant", v.variantKey);
+        redirect(`/${v.parent.hf_org}/${v.parent.hf_repo}?${query}`);
+      }
       const qs = v.variantKey === "default" ? "" : `?variant=${encodeURIComponent(v.variantKey)}`;
       redirect(`/${v.parent.hf_org}/${v.parent.hf_repo}${qs}`);
     }
     notFound();
   }
   if (org !== recipe.hf_org || repo !== recipe.hf_repo) {
-    const qs = new URLSearchParams(await searchParams).toString();
+    const qs = (release ? pageQuery(await searchParams) : new URLSearchParams(await searchParams)).toString();
     redirect(`/${recipe.hf_org}/${recipe.hf_repo}${qs ? `?${qs}` : ""}`);
   }
 
@@ -147,6 +152,37 @@ export default async function RecipePage({ params, searchParams }) {
   const headerKinds = recipeHeaderKinds(recipe);
   const strategies = loadStrategies();
   const taxonomy = loadTaxonomy();
+  // Resolve before streaming any command, Copy Page menu or deploy action.
+  // Unversioned pages retain their static default and client-side adjustments.
+  const query = release ? pageQuery(await searchParams) : new URLSearchParams();
+  const fallback = resolveSelection(recipe, query, strategies, taxonomy, { versioned: !!release });
+  if (release) {
+    const differences = versionDifferences(query, fallback);
+    if (differences.length) {
+      return (
+        <main className="py-8 space-y-4">
+          <h1 className="text-xl font-semibold break-all">{recipe.hf_id}</h1>
+          <section className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-5 space-y-3">
+            <h2 className="font-semibold">Selection unavailable in {release.id}</h2>
+            <p className="text-sm">Choose a different version above or reset this recipe before using its commands.</p>
+            <ul className="list-disc pl-5 space-y-1 text-sm break-words">
+              {differences.map(({ param, requested, used, reason }) => (
+                <li key={param}>
+                  <code>{param}{requested != null && `=${requested}`}</code> — {reason}
+                  {used != null && <> (available value <code>{String(used)}</code>)</>}
+                </li>
+              ))}
+            </ul>
+            {query.size > 0 && (
+              <Link className="inline-block text-sm text-vllm-blue hover:underline" href={`/${recipe.hf_id}`}>
+                Reset to {release.id} defaults
+              </Link>
+            )}
+          </section>
+        </main>
+      );
+    }
+  }
   const guide = recipe.guide || "";
   // The builder (notes under the command) and the reference tabs below it
   // (ConfigSections) filter these on its selection; the
@@ -160,7 +196,7 @@ export default async function RecipePage({ params, searchParams }) {
     description: p.description || null, default: !!p.default, source: p.source || null,
     variants: (p.variants || []).map((v) => recipe.variants?.[v]?.label || recipe.variants?.[v]?.precision?.toUpperCase() || v),
     // The no-JS / new-tab "Use this preset" link, from the full preset.
-    linkQuery: presetLinkQuery(key, p),
+    linkQuery: recipePresetQuery(recipe, key, release && taxonomy.hardware_profiles),
     points: Object.entries(p.points || {}).map(([k, pt]) => ({ key: k, label: pt.label, concurrency: pt.concurrency ?? null })),
     image: typeof p.image === "string" ? { vllm: p.image } : (p.image || null),
     runbook: p.runbook ? <GuideMarkdown prefix={`preset-${key}-`}>{p.runbook}</GuideMarkdown> : null,
@@ -186,8 +222,6 @@ export default async function RecipePage({ params, searchParams }) {
     strategies: strategyLabels,
     variants: Object.fromEntries(Object.entries(recipe.variants || {}).map(([k, v]) => [k, v.label || v.precision?.toUpperCase() || k])),
   };
-  // What the builder opens on with no query, for the static HTML.
-  const fallback = resolveSelection(recipe, new URLSearchParams(), strategies, taxonomy);
   const fallbackHw = taxonomy.hardware_profiles?.[fallback.selection.hardware] || {};
   const fallbackVariant = recipe.variants?.[fallback.selection.variant] || {};
   const fallbackSummary = [

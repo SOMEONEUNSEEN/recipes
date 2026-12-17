@@ -5,11 +5,14 @@ import { SELECTION_PARAMS } from "./src/lib/selection-params.js";
 // public/preview.json; PreviewBanner shows which PR commit the site renders.
 const previewFile = "public/preview.json";
 const preview = fs.existsSync(previewFile) ? fs.readFileSync(previewFile, "utf8") : "";
+const releaseFile = "public/release.json";
+const release = fs.existsSync(releaseFile) ? fs.readFileSync(releaseFile, "utf8") : "";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   env: {
     RECIPES_PREVIEW: preview,
+    RECIPES_RELEASE: release,
   },
   images: {
     unoptimized: true,
@@ -18,7 +21,7 @@ const nextConfig = {
   // content tree at runtime; its path is computed (src/lib/content-root.js),
   // so the tracer can't discover it on its own.
   outputFileTracingIncludes: {
-    "/**/*": ["./.content/**/*", "./sources.yaml"],
+    "/**/*": ["./.content/**/*", "./sources.yaml", "./versions/catalog.json"],
   },
   outputFileTracingExcludes: {
     "/**/*": ["./.content/.tmp-*/**", "./.content/.old-*/**", "./.content/validate/**"],
@@ -30,6 +33,13 @@ const nextConfig = {
   // revalidates) drops those requests for returning visitors.
   async headers() {
     return [
+      ...(release ? [{
+        source: "/:path*",
+        headers: [
+          { key: "X-Recipes-Revision", value: JSON.parse(release).id },
+          { key: "X-Robots-Tag", value: "noindex" },
+        ],
+      }] : []),
       {
         source: "/providers/:file*",
         headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }],
@@ -46,7 +56,7 @@ const nextConfig = {
     const render = (format) => `/api/render/${format}/:org/:repo`;
     // A recipe page path; static files beside it (`/<hf_id>.json`, logos)
     // carry an extension and keep being served as files.
-    const recipePage = "/:org/:repo((?!.*\\.(?:json|md|txt|xml|png|jpe?g|svg|webp|ico)$)[^/]+)";
+    const recipePage = "/:org((?!v/)[^/]+)/:repo((?!.*\\.(?:json|md|txt|xml|png|jpe?g|svg|webp|ico)$)[^/]+)";
     return {
       beforeFiles: [
         ...SELECTION_PARAMS.flatMap((key) => [

@@ -96,7 +96,11 @@ function link(target, dest) {
 }
 
 export function assembleChannel(channel, { strict = false, overrides = {}, quiet = false, hidden = loadHidden() } = {}) {
-  const { channels } = loadSources();
+  const { channels, frozen } = loadSources();
+  if (frozen) {
+    if (Object.keys(overrides).length) throw new Error("Cannot override frozen inputs");
+    strict = true;
+  }
   const sources = channels[channel];
   if (!sources) throw new Error(`sources.yaml has no channel "${channel}"`);
   const lock = loadLock();

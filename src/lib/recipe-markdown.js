@@ -6,10 +6,10 @@
 import { maxVersion, hardwareInstall, hwPipOverride, isFeatureSupportedOnHardware, isPipInstallAvailable, pdPoolModes, resolveInstall } from "./command-synthesis.js";
 import { whenMatches } from "./recipe-context.js";
 import { pdNodeHost } from "./pd-instances.js";
-import { SELECTION_PARAMS, defaultFeaturesFor, synthesizeInstall } from "./recipe-render.js";
+import { SELECTION_PARAMS, defaultFeaturesFor, recipePresetQuery, synthesizeInstall } from "./recipe-render.js";
 import { envToExports } from "./env-format.js";
 import { formatInstanceTopology } from "./instance-topology.js";
-import { presetLinkQuery } from "./selection-params.js";
+import { release } from "./version-selection.js";
 import { poolConfigView, poolProcessDescription, poolLaunchGroups } from "./pool-stage-view.js";
 
 const fence = (code, lang = "bash") => {
@@ -253,11 +253,11 @@ function demoteHeadings(md) {
 // Page-only anchors are dead links here: `#preset-<key>` (another preset's
 // card) points to that preset's Markdown, `#issue-<slug>` to the page. Other
 // anchors name headings this document carries too.
-function pageLinks(md, recipe, origin) {
+function pageLinks(md, recipe, origin, profiles) {
   return md.replace(/\]\(#((preset|issue)-[^)\s]+)\)/g, (_, id, kind) => {
     const key = kind === "preset" ? id.slice(7) : null;
     return recipe.presets?.[key]
-      ? `](${origin}/${recipe.hf_id}.md?${presetLinkQuery(key, recipe.presets[key])})`
+      ? `](${origin}/${recipe.hf_id}.md?${recipePresetQuery(recipe, key, profiles)})`
       : `](${origin}/${recipe.hf_id}#${id})`;
   });
 }
@@ -282,12 +282,12 @@ function imageLines(image) {
 // is, its evidence, what it pins and implies, its points, and the runbook.
 // Every tuned preset with the query that selects it — across all hardware, so
 // a lane on another GPU is discoverable from any configuration.
-function presetOptions(recipe, strategies) {
+function presetOptions(recipe, strategies, profiles) {
   const presets = Object.entries(recipe.presets || {});
   if (!presets.length) return [];
   return [
     "- `preset`: a tuned, evidence-backed configuration (`baseline` opts out of a default one). Each sets its own hardware and strategy:",
-    ...presets.map(([k, p]) => `  - \`${k}\` — ${p.label || k} (${[p.hardware, p.strategy && (strategies[p.strategy]?.short_label || p.strategy), p.workload, p.default ? "default" : "opt-in"].filter(Boolean).join(" · ")}): \`${presetLinkQuery(k, p)}\``),
+    ...presets.map(([k, p]) => `  - \`${k}\` — ${p.label || k} (${[p.hardware, p.strategy && (strategies[p.strategy]?.short_label || p.strategy), p.workload, p.default ? "default" : "opt-in"].filter(Boolean).join(" · ")}): \`${recipePresetQuery(recipe, k, profiles)}\``),
   ];
 }
 
@@ -321,7 +321,7 @@ function pdOptions(recipe, resolved, strategies) {
   ];
 }
 
-function presetSection(recipe, rendering, strategies, origin) {
+function presetSection(recipe, rendering, strategies, origin, profiles) {
   const key = rendering?.preset;
   const p = key && recipe.presets?.[key];
   if (!p) return [];
@@ -359,7 +359,7 @@ function presetSection(recipe, rendering, strategies, origin) {
     }
     out.push("");
   }
-  if (p.runbook?.trim()) out.push("### Runbook", "", pageLinks(demoteHeadings(demoteHeadings(p.runbook.trim())), recipe, origin), "");
+  if (p.runbook?.trim()) out.push("### Runbook", "", pageLinks(demoteHeadings(demoteHeadings(p.runbook.trim())), recipe, origin, profiles), "");
   return out;
 }
 
@@ -369,11 +369,13 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
   const pool = rendering?.pd_launch || rendering?.single_engine_pool;
   const poolSetupUrl = pool?.setup_url || taxonomy.kv_offload?.[rendering?.kv_offload]?.docs_url;
   const hardwareProfiles = taxonomy.hardware_profiles || {};
+  const profiles = release && hardwareProfiles;
   const origin = new URL(urls.page).origin;
   const defaultFeatures = defaultFeaturesFor(recipe, selection.hardware, selection.variant);
   const lines = [
     `# ${recipe.hf_id} — vLLM serving recipe`,
     "",
+    ...(release ? [`Recipe revision \`${release.id}\` · ${release.coverage} coverage`, ""] : []),
     recipe.meta?.description ? `> ${recipe.meta.description.replace(/\s+/g, " ").trim()}` : null,
     recipe.meta?.description ? "" : null,
     `Configuration: ${configLine(recipe, resolved, strategies)}`,
@@ -400,7 +402,7 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
     options.tasks?.length ? `- \`task\`: ${options.tasks.map((t) => `\`${t}\``).join(", ")}` : null,
     options.features.length ? `- \`features\`: comma-separated list of ${options.features.map((f) => `\`${f}\``).join(", ")} (default: ${defaultFeatures.map((f) => `\`${f}\``).join(", ") || "none"}). Use \`features=none\` to turn them all off.` : null,
     ...pdOptions(recipe, resolved, strategies),
-    ...presetOptions(recipe, strategies),
+    ...presetOptions(recipe, strategies, profiles),
     "",
     "## Install",
     "",
@@ -427,21 +429,21 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
       );
     }
   }
-  lines.push(...presetSection(recipe, rendering, strategies, origin));
+  lines.push(...presetSection(recipe, rendering, strategies, origin, profiles));
 
   const notes = contextEntries(recipe, resolved, "notes", hardwareProfiles);
   if (notes.length) {
     lines.push("## Notes for this configuration", "");
     for (const n of notes) {
       if (n.title) lines.push(`### ${n.title}`, "");
-      lines.push(pageLinks(n.body.trim(), recipe, origin), "");
+      lines.push(pageLinks(n.body.trim(), recipe, origin, profiles), "");
     }
   }
 
   const matching = contextEntries(recipe, resolved, "troubleshooting", hardwareProfiles);
   if (matching.length) {
     lines.push("## Known issues", "");
-    for (const t of matching) lines.push(`### ${t.title}`, "", pageLinks(t.body.trim(), recipe, origin), "");
+    for (const t of matching) lines.push(`### ${t.title}`, "", pageLinks(t.body.trim(), recipe, origin, profiles), "");
   }
 
   if (recipe.guide?.trim()) {
@@ -450,7 +452,7 @@ export function selectionMarkdown(recipe, resolved, { strategies, taxonomy, urls
       "",
       "> Background reference. Commands in it are examples and may target another configuration — use the Serve section above.",
       "",
-      pageLinks(demoteHeadings(recipe.guide.trim()), recipe, origin),
+      pageLinks(demoteHeadings(recipe.guide.trim()), recipe, origin, profiles),
       "",
     );
   }

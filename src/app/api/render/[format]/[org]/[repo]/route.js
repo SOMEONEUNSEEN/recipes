@@ -9,6 +9,7 @@ import { loadStrategies } from "@/lib/strategies";
 import { loadTaxonomy } from "@/lib/taxonomy";
 import { resolveSelection } from "@/lib/recipe-render";
 import { selectionMarkdown, selectionUrls } from "@/lib/recipe-markdown";
+import { release, versionDifferences } from "@/lib/version-selection";
 
 // Content only changes on deploy, which purges the CDN cache.
 const CACHE = "public, max-age=300, s-maxage=86400, stale-while-revalidate=86400";
@@ -26,21 +27,31 @@ export async function GET(request, { params }) {
   if (!recipe) {
     // A variant's own checkpoint id renders its parent recipe at that variant.
     const v = findVariantRedirect(org, repo);
-    if (!v) return new Response(`No recipe for ${org}/${repo}\n`, { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    if (!v) return new Response(`No recipe for ${org}/${repo}${release ? ` in ${release.id}` : ""}\n`, { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     recipe = v.parent;
     if (!query.get("variant")) query.set("variant", v.variantKey);
   }
 
   const strategies = loadStrategies();
   const taxonomy = loadTaxonomy();
-  const resolved = resolveSelection(recipe, query, strategies, taxonomy);
+  const resolved = resolveSelection(recipe, query, strategies, taxonomy, { versioned: !!release });
+  if (release) {
+    const differences = versionDifferences(query, resolved);
+    if (differences.length) {
+      // Both representations share the error contract. Never include a
+      // substituted command that an automated reader might execute.
+      return Response.json({
+        error: "unsupported_selection", hf_id: recipe.hf_id, revision: release.id, differences,
+      }, { status: 422 });
+    }
+  }
   const urls = selectionUrls(url.origin, recipe.hf_id, query, resolved.selection.hardware);
 
   if (format === "json") {
     // Same top-level shape as the static `/<hf_id>/hw/<hw>.json` renderings,
     // plus the resolved selection and this configuration's other forms.
     return Response.json(
-      { hf_id: recipe.hf_id, ...resolved.rendering, selection: resolved.selection, page_url: urls.page, markdown_url: urls.md },
+      { hf_id: recipe.hf_id, ...(release && { revision: release.id }), ...resolved.rendering, selection: resolved.selection, page_url: urls.page, markdown_url: urls.md },
       { status: resolved.rendering ? 200 : 422, headers: { "Cache-Control": CACHE } },
     );
   }

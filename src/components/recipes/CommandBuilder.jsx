@@ -14,6 +14,7 @@ import { envToExports } from "@/lib/env-format";
 import { resolveOmniTasks, resolveOmniTaskForHardware } from "@/lib/omni-tasks";
 import { effectivePreset, isAscendPoolOption, matchingPoolPresets, matchingPresets, poolPresetForSelection, presetPoints, presetSelect, resolvePresetKey, strategySelectionUpdate, withPreset } from "@/lib/recipe-presets";
 import { applyBuilderQueryUpdates, pdInstanceIndex } from "@/lib/selection-params";
+import { release } from "@/lib/version-selection";
 import { pdInstanceTransfer, pdNodeHost } from "@/lib/pd-instances";
 import { requestedPoolPreset, resolveSelection } from "@/lib/recipe-render";
 import { copySelectionMarkdown, selectionUrls } from "@/lib/recipe-markdown";
@@ -434,7 +435,9 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   //      V4-Flash doesn't make V4-Pro default to TP — Pro keeps whatever
   //      was last picked there (or its YAML default if untouched).
   useEffect(() => {
-    const prefs = loadPreferences();
+    // A permanent link must reproduce the server's selection even if this
+    // browser has used a different configuration on the same revision.
+    const prefs = release ? {} : loadPreferences();
     let restoredFitsHw = null;
     // Everything this mount changes away from what the URL says goes back into
     // the URL in one replace at the end, so the address bar reproduces the
@@ -464,7 +467,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     // The hardware this mount settles on (URL > restored pref > default).
     const resolvedHwId = restoredFitsHw ? prefs.hardware : hwId;
 
-    const rs = loadRecipeState(recipe.hf_id);
+    const rs = release ? {} : loadRecipeState(recipe.hf_id);
     if (!searchParams.get("frontend") && rs.frontend && taxonomy.frontends?.[rs.frontend]) {
       const f = resolveFrontend(recipe, rs.frontend, taxonomy);
       setFrontend(f);
@@ -855,7 +858,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   // Restore saved sub-mode picks (URL wins). Separate from the main mount
   // effect so it runs after featureModes is declared.
   useEffect(() => {
-    if (searchParams.get("fmode") || featuredModeKeys.length === 0) return;
+    if (release || searchParams.get("fmode") || featuredModeKeys.length === 0) return;
     const rs = loadRecipeState(recipe.hf_id);
     if (rs.featureModes && typeof rs.featureModes === "object") {
       const restored = {};
@@ -1482,6 +1485,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
       return copySelectionMarkdown(recipe, resolved, { strategies, taxonomy, urls });
     } : null;
     publishSelection({ hfId: recipe.hf_id, hwId, strategy: activeStrategy, variant, features: activeFeatures, preset: selectedPreset, query: shareQuery, copyMarkdown });
+    if (release) return () => publishSelection(null);
   }, [recipe, hwId, activeStrategy, variant, activeFeatures, selectedPreset, shareQuery, poolLayout, poolInputs, strategies, taxonomy]);
 
   // Visual feedback when any rendered command changes. Covers single-node
@@ -2511,6 +2515,21 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   // false`, e.g. IAXL's source build) pins the pip path while it's active.
   const dockerEffectivelyHidden = !dockerMeta.dockerEnabled
     || kvOffloadOptions[activeKvOffload]?.docker === false;
+  const revisionInfo = release && (
+    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground space-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-semibold text-foreground">vLLM {release.version} · {release.id}</span>
+        {recipe.meta?.date_updated && <span>Recipe updated {recipe.meta.date_updated}</span>}
+        {release.coverage === "partial" && (
+          <span className="text-amber-700 dark:text-amber-400">Partial coverage{release.excluded?.length ? ` · ${release.excluded.length} excluded` : ""}</span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        {statusHeader || <span>No recorded verification for this configuration on {hwFullName}</span>}
+        {!dockerEffectivelyHidden && dockerMeta.image && <span className="break-all">Image <code>{dockerMeta.image}</code></span>}
+      </div>
+    </div>
+  );
   const effectiveInstallMode =
     pipEffectivelyHidden && dockerEffectivelyHidden
       ? "pip"
@@ -2623,6 +2642,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
     return (
       <TooltipProvider>
         <div className="space-y-4" onClickCapture={keepClickedRowInPlace}>
+          {revisionInfo}
           <InstallBlock
             recipe={recipe}
             variant={currentVariant}
@@ -2823,6 +2843,7 @@ export function CommandBuilder({ recipe, strategies, taxonomy, contextNotes = []
   return (
     <TooltipProvider>
       <div className="space-y-4" onClickCapture={keepClickedRowInPlace}>
+        {revisionInfo}
         {/* ── Install (tabs: pip / docker — mirrors the command-card mode toggle
           so switching from either place keeps them in sync). */}
         {!poolLayout && <InstallBlock
