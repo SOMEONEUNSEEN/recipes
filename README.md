@@ -3,6 +3,9 @@
 This repo intends to host community maintained common recipes to run vLLM answering the question:
 **How do I run model X on hardware Y for task Z?**
 
+For the fork pilot, see [maintaining released recipe versions](versions/README.md).
+Run `pnpm run demo:versions --include-r2` to compare two runtime versions and a 0.34 backport locally.
+
 ## Guides
 
 ### Arcee AI <img src="https://cdn-avatars.huggingface.co/v1/production/uploads/6435718aaaef013d1aec3b8b/GZPnGkfMn8Ino6JbkL4fJ.png" alt="Arcee AI" width="16" height="16" style="vertical-align:middle;">

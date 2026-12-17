@@ -64,7 +64,10 @@ export function buildRelease(dir, { manifest, lock }, { catalog, origin, web }) 
   };
   fs.writeFileSync(file("artifacts.json"), JSON.stringify(artifacts, null, 2) + "\n");
   fs.writeFileSync(file("public", "release.json"), JSON.stringify(stamp, null, 2) + "\n");
-  if (web) run("node_modules/next/dist/bin/next", "build");
+  if (web) {
+    run("scripts/fetch-provider-logos.mjs");
+    run("node_modules/next/dist/bin/next", "build");
+  }
   console.log(`Validated ${id} in ${root}`);
   return root;
 }
