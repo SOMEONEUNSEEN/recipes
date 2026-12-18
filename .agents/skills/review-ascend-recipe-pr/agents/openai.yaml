@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend Recipe PR 检视"
+  short_description: "复查 Ascend 配方及相关渲染器 PR，核对默认入口、生成命令、预览和合入条件"
+  default_prompt: "使用 $review-ascend-recipe-pr 检视指定 PR，对照现有评论和实际生成命令，按文件与行号给出修改建议，核实预览、CI 和合入条件，先不要发布评论。"
