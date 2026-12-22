@@ -60,8 +60,9 @@ if (action === "sync") {
 } else if (action === "check") {
   if (!args.local) {
     for (const [version, policy] of Object.entries(sourceVersions())) {
-      if (policy.state === "archived") continue;
-      const id = catalog.channels[version]?.current;
+      const line = catalog.channels[version];
+      if (policy.state !== "active" || line?.hold) continue;
+      const id = line?.current;
       if (!id || !matchesSource(policy, loadRevision(catalog, id))) {
         throw new Error(`${version}: out of sync with sources.yaml or latest.vllm. Run recipe-versions.mjs sync`);
       }
