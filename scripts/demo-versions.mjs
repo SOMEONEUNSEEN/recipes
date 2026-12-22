@@ -1,5 +1,6 @@
 // Run from the controller checkout with its dependencies installed.
-// --include-r2 demonstrates a local-only update to the 0.34 version link.
+// Start each channel's current revision. --history (formerly --include-r2)
+// also starts every earlier revision in the catalog.
 // --resume reopens this demo's own catalog without changing it.
 import fs from "node:fs";
 import net from "node:net";
@@ -9,14 +10,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { buildRelease, verifyDeployment } from "./lib/build-release.mjs";
 import { loadRevision } from "./lib/release-policy.mjs";
-import { advance, buildIdentity, hash } from "./lib/releases.mjs";
+import { buildIdentity, hash } from "./lib/releases.mjs";
 
 const { values: args } = parseArgs({
-  options: { resume: { type: "boolean" }, "include-r2": { type: "boolean" } },
+  options: { resume: { type: "boolean" }, history: { type: "boolean" }, "include-r2": { type: "boolean" } },
 });
 const host = "127.0.0.1";
-const gateway = `http://${host}:4300`;
-const ports = { "v0.34.0-r1": 4334, "v0.35.0-r1": 4335, "v0.34.0-r2": 4336 };
+const gatewayPort = 4300;
+const gateway = `http://${host}:${gatewayPort}`;
+// Preserve the ports used by the first pilot, even when launching only current revisions.
+const legacyPorts = { "v0.34.0-r1": 4334, "v0.35.0-r1": 4335, "v0.34.0-r2": 4336 };
 const file = ".releases/catalog.json";
 const read = (name) => JSON.parse(fs.readFileSync(name, "utf8"));
 const children = new Set();
@@ -85,22 +88,36 @@ async function start(root, origin, probe) {
   throw new Error(`Timed out waiting for ${origin}${probe}`);
 }
 
+function demoTargets(catalog) {
+  const ids = new Set();
+  for (const [version, { current }] of Object.entries(catalog.channels)) {
+    if (catalog.revisions[current]?.version !== version) throw new Error(`${version}: missing or invalid current revision`);
+    ids.add(current);
+  }
+  for (const [id, record] of Object.entries(catalog.revisions)) {
+    if (!args.resume && record.origin != null) throw new Error(`${id}: existing origins are never replaced`);
+    if (args.history || args["include-r2"] || (args.resume && record.origin != null)) ids.add(id);
+  }
+  const used = new Set([gatewayPort]);
+  let nextPort = Math.max(...Object.values(legacyPorts)) + 1;
+  return [...ids].map((id) => {
+    const { origin: saved } = catalog.revisions[id];
+    const port = legacyPorts[id] ?? (args.resume && saved ? Number(new URL(saved).port) : nextPort++);
+    const origin = `http://${host}:${port}`;
+    if (!port || port > 65535 || used.has(port) || origin === catalog.latest || (args.resume && saved !== origin)) {
+      throw new Error(`${id}: expected a unique local demo origin. --resume only reopens previously bound revisions.`);
+    }
+    used.add(port);
+    return { id, port, origin, release: loadRevision(catalog, id) };
+  });
+}
+
 async function demo() {
   if (fs.existsSync(file) && !args.resume) throw new Error(`${file} exists. Use --resume for a previous demo.`);
-  let catalog = read(args.resume ? file : "versions/catalog.json");
-  const ids = ["v0.34.0-r1", "v0.35.0-r1"];
-  if (args["include-r2"] || catalog.revisions["v0.34.0-r2"]) ids.push("v0.34.0-r2");
-  const releases = ids.map((id) => {
-    const origin = `http://${host}:${ports[id]}`;
-    const record = catalog.revisions[id];
-    if (args.resume ? record?.origin !== origin : record?.origin != null) {
-      throw new Error(`${id} is not configured for this demo. Existing origins are never replaced.`);
-    }
-    const release = loadRevision(catalog, id);
-    return { id, origin, release };
-  });
-  await checkPort(4300);
-  for (const id of ids) await checkPort(ports[id]);
+  const catalog = read(args.resume ? file : "versions/catalog.json");
+  const releases = demoTargets(catalog);
+  await checkPort(gatewayPort);
+  for (const { port } of releases) await checkPort(port);
   const env = { ...process.env, CI: "true" };
   for (const key of Object.keys(env)) if (key.startsWith("RECIPES_")) delete env[key];
   for (const script of ["sync-sources", "assemble-content"]) {
@@ -117,22 +134,17 @@ async function demo() {
   await start(process.cwd(), gateway, "/versions.json");
   for (const { root, origin, id, release } of releases) {
     await start(root, origin, "/release.json");
-    const { manifest, digest } = release;
-    const artifacts = await verifyDeployment(manifest, origin, gateway);
-    const { version } = manifest;
+    const artifacts = await verifyDeployment(release.manifest, origin, gateway);
     if (args.resume) {
       if (catalog.revisions[id].artifacts !== artifacts) throw new Error(`${id} artifacts changed`);
     } else {
-      catalog = advance(catalog, manifest, {
-        action: "promote", generation: catalog.channels[version].generation,
-        origin, digest, identity: buildIdentity(release),
-      });
-      catalog.revisions[id].artifacts = artifacts;
+      // Bind verified local origins without promoting history or changing channel pointers.
+      Object.assign(catalog.revisions[id], { origin, identity: buildIdentity(release), artifacts });
     }
   }
   if (!args.resume) fs.writeFileSync(file, JSON.stringify(catalog, null, 2) + "\n", { flag: "wx" });
   console.log(`\nReady at ${gateway}. Press Ctrl-C to stop.\n`);
-  for (const id of ids) console.log(`${gateway}/v/${id}/`);
+  for (const { id } of releases) console.log(`${gateway}/v/${id}/`);
 }
 
 demo().catch((error) => { console.error(error.message); stop(1); });

@@ -5,14 +5,17 @@ import path from "node:path";
 import test from "node:test";
 import { publishedCatalog, resolveLink, validOrigin } from "../src/lib/version-catalog.js";
 import { advance, buildIdentity } from "./lib/releases.mjs";
-import { candidate, loadRevision, policyFor, writeCatalog } from "./lib/release-policy.mjs";
+import { candidate, loadRevision, writeCatalog } from "./lib/release-policy.mjs";
 
 const version = "v0.34.0";
 const id = version + "-r1";
 const second = version + "-r2";
 const initial = JSON.parse(fs.readFileSync("versions/catalog.json"));
 const previous = loadRevision(initial, id);
-const policy = policyFor(version);
+// Legacy releases use independent core and overlay pins.
+const policy = { runtime: version, state: "active", sources: {
+  "vllm-ascend": { mode: "track", repo: "SOMEONEUNSEEN/vllm-ascend", ref: "codex/recipes/v0.34.0" },
+} };
 const line = { current: id, state: "active", generation: 1 };
 const base = {
   schema_version: 1, latest: null, stable: null,

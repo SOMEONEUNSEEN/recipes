@@ -3,12 +3,14 @@ import path from "node:path";
 import yaml from "js-yaml";
 import { hash, inputsHash, readRelease, REVISION, SHA, states, VERSION } from "./releases.mjs";
 import { resolveRef } from "./resolve-source.mjs";
+import { sourceVersions, versionInputs } from "./source-versions.mjs";
 
 export const json = data => JSON.stringify(data, null, 2) + "\n";
 
 export function policyFor(version, line, root = process.cwd()) {
   if (!VERSION.test(version)) throw new Error("Invalid version");
-  const policy = yaml.load(fs.readFileSync(path.join(root, "versions", version, "maintenance.yaml"), "utf8"));
+  const policy = sourceVersions(root)[version] ??
+    yaml.load(fs.readFileSync(path.join(root, "versions", version, "maintenance.yaml"), "utf8"));
   if (policy.runtime !== version || !states.includes(policy.state) || (line && line.state !== policy.state)) {
     throw new Error("Inconsistent channel policy");
   }
@@ -36,11 +38,15 @@ export async function candidate({ id, policy, line, previous, grants, renderer, 
   if (!SHA.test(renderer) || (prior && (prior.version !== version || line?.current !== prior.id))) {
     throw new Error("Missing renderer or invalid parent");
   }
-  const specs = prior ? structuredClone(previous.config.channels[prior.id]) : {};
-  const pins = prior ? structuredClone(previous.lock[prior.id]) : {};
-  const targets = prior ? sources : Object.keys(policy.sources);
-  if (!targets?.length && renderer === prior?.renderer && !excluded) throw new Error("Select a source to update");
-  let changed = !prior || renderer !== prior.renderer || !!excluded;
+  if (policy.sharedCore && sources?.some(name => name !== "vllm-ascend")) {
+    throw new Error("Cannot advance shared sources separately. Update latest.vllm on main");
+  }
+  const mapped = policy.sharedCore && await versionInputs(policy, previous, resolve);
+  const specs = mapped?.specs ?? (prior ? structuredClone(previous.config.channels[prior.id]) : {});
+  const pins = mapped?.pins ?? (prior ? structuredClone(previous.lock[prior.id]) : {});
+  const targets = mapped ? [] : prior ? sources : Object.keys(policy.sources);
+  if (!mapped && !targets?.length && renderer === prior?.renderer && !excluded) throw new Error("Select a source to update");
+  let changed = !prior || renderer !== prior.renderer || !!excluded || mapped?.changed;
   for (const name of targets || []) {
     const grant = specs[name] ?? grants?.[name];
     const input = policy.sources[name];
@@ -60,10 +66,11 @@ export async function candidate({ id, policy, line, previous, grants, renderer, 
   if (!changed) return null;
   const config = { schema_version: 1, frozen: true, default_channel: id, channels: { [id]: specs } };
   const lock = { [id]: pins };
-  const runtime_sha = prior?.runtime_sha || (await resolve(grants.vllm.repo, version, grants.vllm.path)).sha;
+  const runtime = mapped ? { sourceVersion: true } :
+    { runtime_sha: prior?.runtime_sha || (await resolve(grants.vllm.repo, version, grants.vllm.path)).sha };
   const omitted_sources = Object.keys(grants ?? {}).filter(name => !specs[name]);
   const manifest = {
-    id, version, runtime_sha, renderer, generation: line?.generation ?? 0,
+    id, version, ...runtime, renderer, generation: line?.generation ?? 0,
     coverage: policy.coverage === "full" ? "full" : "partial", omitted_sources,
     excluded: excluded ?? prior?.excluded ?? [], inputs_sha256: inputsHash(config, lock),
     ...(prior && { parent: prior.id }),

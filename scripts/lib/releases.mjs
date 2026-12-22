@@ -24,7 +24,8 @@ export function readRelease(dir) {
   const manifest = JSON.parse(read("manifest.json"));
   const { id, version, renderer, generation, coverage, excluded, runtime_sha, inputs_sha256 } = manifest;
   if (!VERSION.test(version) || REVISION.exec(id)?.[1] !== version ||
-      !SHA.test(renderer) || !SHA.test(runtime_sha) || !Number.isSafeInteger(generation) || generation < 0 ||
+      !SHA.test(renderer) || (manifest.sourceVersion !== true && !SHA.test(runtime_sha)) ||
+      !Number.isSafeInteger(generation) || generation < 0 ||
       !["partial", "full"].includes(coverage) || !Array.isArray(excluded) ||
       !excluded.every(x => typeof x === "string" && /^[\w.-]+\/[\w.-]+$/.test(x)) ||
       (coverage === "full" && excluded.length)) throw new Error("Invalid release manifest");
@@ -33,6 +34,11 @@ export function readRelease(dir) {
     throw new Error(`${id}: frozen inputs do not match the manifest`);
   }
   const specs = config.channels[id];
+  if (manifest.sourceVersion === true && (specs.vllm?.ref !== "main" ||
+      specs["vllm-ascend"]?.role !== "overlay" || Object.keys(specs).length !== 2 ||
+      (specs["vllm-ascend"].commit && specs["vllm-ascend"].commit !== lock[id]["vllm-ascend"]?.sha))) {
+    throw new Error(`${id}: invalid Ascend version sources`);
+  }
   if (specs.vllm?.role !== "core" || Object.keys(specs).length !== Object.keys(lock[id]).length) {
     throw new Error(`${id}: incomplete sources`);
   }
