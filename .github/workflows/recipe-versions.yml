@@ -3,9 +3,9 @@ name: Recipe versions
 on:
   push:
     branches: [codex/recipe-versions]
-    paths: ["versions/**", "scripts/**", "src/**", ".github/workflows/recipe-versions.yml"]
+    paths: ["sources.yaml", "sources.lock.json", "versions/**", "scripts/**", "src/**", ".github/workflows/recipe-versions.yml"]
   pull_request:
-    paths: ["versions/**", "scripts/*version*.mjs", "scripts/lib/*release*.mjs", ".github/workflows/recipe-versions.yml"]
+    paths: ["sources.yaml", "sources.lock.json", "versions/**", "scripts/*version*.mjs", "scripts/lib/*release*.mjs", "scripts/lib/source-versions.mjs", ".github/workflows/recipe-versions.yml"]
   workflow_dispatch:
 
 permissions:

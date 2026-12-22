@@ -1,0 +1,16 @@
+{
+  "id": "v0.34.0-r3",
+  "version": "v0.34.0",
+  "sourceVersion": true,
+  "renderer": "e754929618cec798c7ab42acfb0fa88ad215f705",
+  "generation": 1,
+  "coverage": "partial",
+  "omitted_sources": [
+    "vllm-omni",
+    "vllm-metal",
+    "recipes"
+  ],
+  "excluded": [],
+  "inputs_sha256": "20e8b234325361d9912358227aee7d624416fddfe277f356f349c3b838f2ec77",
+  "parent": "v0.34.0-r1"
+}

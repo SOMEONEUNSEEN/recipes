@@ -52,6 +52,19 @@ channels:
       path: recipes
       role: overlay
       scope: { brands: [Huawei] }
+      # One entry per version in the picker. Each uses latest.vllm@main
+      # and one Ascend tree. Omit commit to follow ref at the next sync.
+      versions:
+        v0.35.0:
+          ref: main
+          commit: 02118825a1d4f7a1f3f31fdedd03d899f419ec3c
+        v0.34.0:
+          repo: SOMEONEUNSEEN/vllm-ascend
+          ref: codex/recipes/v0.34.0
+        v0.34.0rc1:
+          repo: SOMEONEUNSEEN/vllm-ascend
+          ref: codex/recipes/v0.34.0
+          commit: f76408ca5744871adfe43a15a31a458d973b45fd
     vllm-metal:
       repo: vllm-project/vllm-metal
       ref: main

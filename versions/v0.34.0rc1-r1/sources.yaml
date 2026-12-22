@@ -1,0 +1,24 @@
+schema_version: 1
+frozen: true
+default_channel: v0.34.0rc1-r1
+channels:
+  v0.34.0rc1-r1:
+    vllm:
+      repo: vllm-project/vllm
+      ref: main
+      path: recipes
+      role: core
+      scope:
+        exclude_tasks:
+          - omni
+        exclude_brands:
+          - Huawei
+    vllm-ascend:
+      repo: SOMEONEUNSEEN/vllm-ascend
+      ref: codex/recipes/v0.34.0
+      path: recipes
+      role: overlay
+      scope:
+        brands:
+          - Huawei
+      commit: f76408ca5744871adfe43a15a31a458d973b45fd

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import yaml from "js-yaml";
-import { advance, buildIdentity, REVISION } from "./lib/releases.mjs";
+import { advance, buildIdentity, hash, REVISION } from "./lib/releases.mjs";
+import { matchesSource, sourceVersions } from "./lib/source-versions.mjs";
 import { validOrigin } from "../src/lib/version-catalog.js";
 import { buildRelease, verifyDeployment } from "./lib/build-release.mjs";
 import { candidate, loadRevision, policyFor, storeCandidate, writeCatalog } from "./lib/release-policy.mjs";
@@ -23,7 +24,49 @@ const file = args.local ? ".releases/catalog.json" : "versions/catalog.json";
 const original = fs.readFileSync(file, "utf8");
 const catalog = JSON.parse(original);
 
-if (action === "check") {
+if (action === "sync") {
+  // Only update a preview directory. Live origins require verified promotion.
+  if (Object.keys(args).length) throw new Error("sync takes no overrides");
+  const grants = yaml.load(fs.readFileSync("sources.yaml", "utf8")).channels.latest;
+  const existing = fs.readdirSync("versions").filter(name => REVISION.test(name));
+  const pending = [];
+  for (const [version, policy] of Object.entries(sourceVersions())) {
+    const line = catalog.channels[version];
+    if (line && line.state !== policy.state) throw new Error(`Inconsistent channel policy: ${version}`);
+    if (policy.state !== "active" || line?.hold) continue;
+    const previous = line && loadRevision(catalog, line.current);
+    if (line && catalog.revisions[line.current].origin) throw new Error(`Use create and promote for ${version}`);
+    const ids = existing.filter(id => REVISION.exec(id)[1] === version);
+    const number = 1 + Math.max(0, ...ids.map(id => Number(id.split("-r")[1])));
+    const id = `${version}-r${number}`;
+    const result = await candidate({
+      id, line, policy, previous, grants, renderer: catalog.sourceRenderer,
+    });
+    if (!result) continue;
+    const { manifest } = result;
+    catalog.revisions[id] = {
+      version, origin: null, coverage: manifest.coverage, excluded: manifest.excluded,
+      digest: hash(JSON.stringify(manifest)), identity: buildIdentity(result),
+    };
+    catalog.channels[version] = { current: id, generation: manifest.generation + 1, state: policy.state };
+    pending.push(result);
+  }
+  for (const result of pending) {
+    storeCandidate(result);
+    console.log(`Prepared ${result.manifest.id}`);
+  }
+  if (pending.length) writeCatalog(file, original, catalog);
+  else console.log("No recipe changes");
+} else if (action === "check") {
+  if (!args.local) {
+    for (const [version, policy] of Object.entries(sourceVersions())) {
+      if (policy.state === "archived") continue;
+      const id = catalog.channels[version]?.current;
+      if (!id || !matchesSource(policy, loadRevision(catalog, id))) {
+        throw new Error(`${version}: out of sync with sources.yaml or latest.vllm. Run recipe-versions.mjs sync`);
+      }
+    }
+  }
   const origins = new Set();
   for (const [id, record] of Object.entries(catalog.revisions)) {
     const { manifest } = loadRevision(catalog, id);
@@ -81,7 +124,7 @@ if (action === "check") {
     }
     const result = await candidate({
       id, line, policy, previous, grants, sources, fixes: args.fixes,
-      renderer: args.renderer, excluded: args.exclude,
+      renderer: args.renderer ?? (policy.sharedCore ? catalog.sourceRenderer : undefined), excluded: args.exclude,
     });
     if (result) {
       if (line?.hold && catalog.revisions[line.hold]?.identity === buildIdentity(result)) {

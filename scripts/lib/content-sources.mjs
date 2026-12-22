@@ -25,6 +25,9 @@ export function defersTo(spec) {
 export function loadSources() {
   const cfg = yaml.load(fs.readFileSync(SOURCES_FILE, "utf8")) || {};
   const channels = cfg.channels || {};
+  // These are alternative builds. The default assembler must never merge
+  // them together or copy the version registry into a source PR's inputs.
+  if (channels.latest?.["vllm-ascend"]) delete channels.latest["vllm-ascend"].versions;
   for (const [channel, sources] of Object.entries(channels)) {
     for (const [name, spec] of Object.entries(sources || {})) {
       if (!ROLES.has(spec.role)) {

@@ -1,9 +1,0 @@
-runtime: v0.35.0
-state: active
-sources:
-  vllm:
-    mode: pinned
-    ref: v0.35.0
-  vllm-ascend:
-    mode: pinned
-    ref: 02118825a1d4f7a1f3f31fdedd03d899f419ec3c
