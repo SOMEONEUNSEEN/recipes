@@ -79,6 +79,16 @@ test("a registered fork may maintain the upstream baseline without replacing its
   assert.throws(() => resolve({ repository: repo }), /matches 0/);
 });
 
+test("a registered fork main is distinct from the upstream main", t => {
+  const { resolve, policy, write } = fixture(t);
+  const fork = "other/vllm-ascend";
+  policy.sources[source] = { mode: "track", repo: fork, ref: "main" };
+  write(`versions/${version}/maintenance.yaml`, policy);
+  assert.equal(resolve({ baseRef: "main", repository: fork }).manifest.version, version);
+  assert.equal(resolve({ baseRef: "main", repository: repo }), null);
+  assert.throws(() => resolve({ baseRef: "main", repository: fork, version: "v0.35.0" }), /does not target/);
+});
+
 test("explicit version cannot override ambiguous, archived or mismatched policy", t => {
   const { write, resolve, catalog, policy } = fixture(t);
   const other = "v0.35.0";

@@ -9,6 +9,16 @@ import { hash, REVISION } from "./releases.mjs";
 // For a PR, an explicit version may confirm but never override the base ref.
 export function resolveReleaseTarget({ root, source, baseRef, version, repository }) {
   if (baseRef === "main") {
+    // A different repository's main may be a registered maintenance source.
+    // Only an exact repository match may shadow the default main route.
+    if (root && repository && fs.existsSync(path.join(root, "versions", "catalog.json"))) {
+      const mapped = releaseTargets({ root, source, baseRef, version, repository });
+      if (mapped.length > 1) throw new Error(`Ambiguous main branch in ${repository}`);
+      if (mapped.length === 1) {
+        if (version && version !== mapped[0].manifest.version) throw new Error(`main does not target ${version}`);
+        return mapped[0];
+      }
+    }
     if (version && version !== "latest") throw new Error(`main does not target ${version}`);
     return null;
   }

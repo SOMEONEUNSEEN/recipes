@@ -1,156 +1,118 @@
-# Maintaining released recipes
+# Ascend recipe versions
 
-The fork keeps a separate **runtime version** and **recipe revision**. A user on
-v0.34.0 can receive a new preset through `/v/v0.34.0/` after v0.35.0 ships.
-A benchmark can keep using `/v/v0.34.0-r1/`. Opening a new line never retires
-an older one. The default site and the root `sources.lock.json` stay on `latest`.
+The picker shows one entry for each source in
+[`channels.latest.vllm-ascend.versions`](../sources.yaml), plus `latest`.
+Each version combines one Ascend tree with the same `vllm-project/vllm@main`
+commit from [`latest.vllm`](../sources.lock.json). Versions do not share
+Ascend overlays, presets or standalone models. The version identifies an
+Ascend recipe source. Check the actual image, model and hardware before use.
 
-## Run the pilot
+| Version | Ascend source | Behavior at sync |
+| --- | --- | --- |
+| `latest` | `vllm-project/vllm-ascend@main` | Uses the normal root lock and all default sources |
+| `v0.35.0` | `vllm-project/vllm-ascend@main` at `02118825` | Pinned pilot data for comparison |
+| `v0.34.0` | `SOMEONEUNSEEN/vllm-ascend@codex/recipes/v0.34.0` | Follows recipe changes on that branch |
+| `v0.34.0rc1` | Same branch at `f76408ca` | Retains the state before the DeepSeek A3 backport |
 
-Use a full clone of `SOMEONEUNSEEN/recipes` on `codex/recipe-versions` with
-Node 22 or 24, pnpm, Git, tar and network access to the public source repos.
+The three versioned builds include vLLM and Ascend. Their manifests list
+the omitted Omni, Metal and local migration sources. The default channel
+retains its existing source set.
+
+## Add or update a version
+
+1. Edit only the `versions` mapping inside the `vllm-ascend` source in
+   `sources.yaml`. Use a version key such as `v0.34.0` or `v0.34.0rc1`.
+   The repository defaults to the overlay's repository. Omit `commit` to
+   follow the branch. Add a full 40-character commit to pin a point on it.
+   A branch may have one tracking version and any number of pinned versions.
+   A pinned entry must be reachable from the declared ref at resolution time.
+   Scope and paths always come from the parent sources.
+2. For a new Ascend recipe on the 0.34 maintenance line, target
+   [the Ascend maintenance branch](https://github.com/SOMEONEUNSEEN/vllm-ascend/tree/codex/recipes/v0.34.0/recipes).
+   The PR base selects the tracking version. Pinned versions never intercept
+   that PR. New shared model definitions go to vLLM `main`.
+3. From the Recipes repository root, use Node 22 or 24, pnpm and a full Git
+   clone. Run the following commands after a tracking PR merges or the mapping changes.
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm run test:versions
+node scripts/recipe-versions.mjs sync
 node scripts/recipe-versions.mjs check
-pnpm run demo:versions --include-r2
+pnpm run test:versions
 ```
 
-The first run builds the JSON APIs, validates the locked sources and starts
-four Next.js servers bound to loopback. Wait for `Ready`. Use Ctrl-C to stop
-and `pnpm run demo:versions --resume` to restart with the same local pointers.
-The generated builds and local directory are under `.releases/`. Start without
-`--include-r2` in a fresh checkout to see the two original baselines.
+`sync` reads the already reviewed core commit once. To refresh the default
+sources first, run `pnpm content:update` and review the root lock changes.
+A change to the shared core produces a new revision for each active version,
+including versions whose Ascend commit is fixed. A change confined to an
+Ascend branch only advances its own tracking version. No change creates no
+revision. Builds use the saved locks without re-resolving remote refs.
 
-| Local URL | Expected result with `--include-r2` |
-| --- | --- |
-| [0.34 maintained](http://127.0.0.1:4300/v/v0.34.0/deepseek-ai/DeepSeek-V4.1-Flash?hardware=ascend_910c&strategy=pd_cluster&preset=ascend_a3_w4a8_pd) | r2 on port 4336 with the A3 preset |
-| [0.34 original](http://127.0.0.1:4300/v/v0.34.0-r1/deepseek-ai/DeepSeek-V4.1-Flash?hardware=ascend_910c&strategy=pd_cluster&preset=ascend_a3_w4a8_pd) | r1 on 4334 explains why the same selection is unavailable |
-| [0.35](http://127.0.0.1:4300/v/v0.35.0/deepseek-ai/DeepSeek-V4.1-Flash) | Independent r1 on 4335 |
-| [Version directory](http://127.0.0.1:4300/versions.json) | Current revision, generation, history, scope and manifest links |
+Review and commit the mapping, any root lock changes, `versions/catalog.json`
+and new revision directories together. The command updates an unbound preview
+catalog locally. It cannot push commits, publish a site or advance a live
+origin. The Pages workflow in `SOMEONEUNSEEN/recipes-preview` rebuilds when
+the changes reach `codex/recipe-versions-pages`. An Ascend merge alone does
+not trigger that workflow.
 
-Open the version menu to switch versions, view history or copy either link.
-The gateway redirects once to a fixed origin for each revision. This keeps
-root-relative navigation, caches, Markdown, static JSON and dynamic selections
-together. A missing model returns 404. An unsupported explicit selection returns
-422 from the versioned JSON and Markdown APIs. The page asks for a new choice.
-Unversioned selections keep the existing adjustment behavior.
+## Links and validation
 
-## How to change one release
+`/v/v0.34.0/` opens the current source version. `/v/v0.34.0-r3/` keeps its
+exact source locks. The history menu also preserves the original r1 and r2
+builds with their original vLLM tags. Switch between `v0.34.0rc1` and
+`v0.34.0` for the same [DeepSeek A3 request](https://someoneunseen.github.io/recipes-preview/v/v0.34.0/deepseek-ai/DeepSeek-V4.1-Flash/?hardware=ascend_910c&strategy=pd_cluster&preset=ascend_a3_w4a8_pd).
+The earlier source explains that the preset is unavailable. The maintenance
+source includes the backport.
 
-1. Base the change on the approved maintenance branch in
-   [vLLM](https://github.com/SOMEONEUNSEEN/vllm/tree/codex/recipes/v0.34.0/recipes)
-   or [Ascend](https://github.com/SOMEONEUNSEEN/vllm-ascend/tree/codex/recipes/v0.34.0/recipes).
-   Edit base recipes in vLLM and Huawei overlays or standalone NPU recipes in
-   Ascend. The two branches start from the runtime tag and the Ascend RC,
-   respectively. Review backports independently. Keep changes to engine code
-   on the normal engine release path.
-2. The read-only check matches the repository and PR base against
-   [maintenance.yaml](v0.34.0/maintenance.yaml). It substitutes the proposed
-   tree and keeps the approved renderer and other pins. An ambiguous or
-   missing mapping stops validation. The reusable workflow is pinned to a
-   commit. Its controller follows the reviewed Recipes branch. A release's
-   renderer comes from its manifest. See the source repos for local checks.
-3. After the source change lands, choose an unused revision ID. The following
-   example assumes r2 is already the current revision and another Ascend
-   change is ready. A second `--source vllm` can include a coordinated update.
+`pnpm run demo:versions` starts the current revisions at
+[the local gateway](http://127.0.0.1:4300/versions.json). Add `--history` on
+the first run for all saved revisions. `--resume` reopens the previously
+bound local catalog without changing its inputs. The standalone Next.js
+servers support dynamic Markdown/JSON responses and report unsupported
+selections with HTTP 422. Pages shows the error in the browser and offers
+downloads.
+
+Use the following commands to verify a revision independently.
 
 ```bash
-node scripts/recipe-versions.mjs create --id v0.34.0-r3 --source vllm-ascend
-node scripts/recipe-versions.mjs check
 node scripts/recipe-versions.mjs build --id v0.34.0-r3 \
   --origin http://127.0.0.1:4337 --catalog http://127.0.0.1:4300
+node scripts/recipe-versions.mjs diff --from <older-build-dir> --to <newer-build-dir>
 ```
 
-`create` inherits the renderer, runtime SHA and untouched source pins. It
-compares recipe tree hashes, preserves scope and writes a new directory only
-when needed. For all active tracking refs use `--poll` instead of `--source`.
-Polling is on demand in this fork. No credentials are required beyond optional
-GitHub API authentication for rate limits. To change the renderer, supply a
-reviewed full `--renderer` commit. Never run a renderer from a source PR.
+The renderer is exported from the reviewed commit in the manifest.
+The build verifies source trees, strictly assembles content and checks the
+schema, API invariants, rendering and preset links. `diff` labels new,
+removed, changed and provenance-only records as `+`, `-`, `M` and `source`.
 
-`build` exports that Git commit, verifies freshly fetched trees and runs strict
-assembly, schema validation, API generation, invariants, render parity and
-preset link tests. It writes `artifacts.json` and `public/release.json` under
-the printed build directory. Compare two builds with
-`node scripts/recipe-versions.mjs diff --from <older-dir> --to <newer-dir>`.
-The output uses `+`, `-`, `M` and `source`. The latter means only the top-level
-provenance changed. Review actual commands, image tags and hardware evidence
-before approving an update. A successful build cannot certify runtime support.
+## Separate hosted deployments
 
-## Promote, roll back or archive
-
-The tracked catalog has **no public deployments**. An approved input baseline
-can have `origin: null`. It is usable by CI and hidden from the public picker.
-The example r2 is a candidate. The demo changes only `.releases/catalog.json`.
-Use the generation from the target catalog, never the revision suffix.
+For versions with live origins, use `create --id <new-id> --source vllm-ascend`,
+then `build --web`. Deploy each revision to a distinct HTTPS origin and retain
+prior origins. `promote` verifies the deployed manifest, headers, index digest,
+HTML and APIs. Use the channel's current generation to prevent stale writes.
 
 ```bash
-# Local exercise after a fresh --include-r2 run
-node scripts/recipe-versions.mjs rollback --local --id v0.34.0-r1 \
-  --generation 2 --catalog http://127.0.0.1:4300
+node scripts/recipe-versions.mjs promote --id "$REVISION" \
+  --generation "$GENERATION" --catalog "$GATEWAY" --origin "$ORIGIN"
+node scripts/recipe-versions.mjs rollback --id "$PREVIOUS" \
+  --generation "$NEXT_GENERATION" --catalog "$GATEWAY"
 ```
 
-This moves only the 0.34 alias, increments its generation and holds the
-withdrawn build identity. Both permanent links survive. A stale job must
-rebuild against the current pins. Use `--local` consistently for local
-operations, including candidate creation after a local promotion.
-
-For an actual deployment, use distinct HTTPS origins and add `--web` to the
-build command. Serve the resulting directory with `next start`, retaining
-its dependencies, assembled content, static files and source configuration.
-Keep every previously published origin available. Bind the initial revision
-before advancing its line. For example, with an already deployed r1 and r2
-and the corresponding URLs in shell variables, run the following commands.
-
-```bash
-node scripts/recipe-versions.mjs promote --id v0.34.0-r1 \
-  --generation 1 --catalog "$GATEWAY" --origin "$R1"
-node scripts/recipe-versions.mjs promote --id v0.34.0-r2 \
-  --generation 1 --catalog "$GATEWAY" --origin "$R2"
-```
-
-Binding an approved seed preserves its generation. A new approved revision
-advances it. The command checks the remote manifest, response headers, index
-digest, HTML, static JSON, Markdown and an invalid dynamic selection before
-changing the local file. A concurrent edit aborts the write. Review and merge
-the catalog through a normal fast-forward and redeploy the gateway. No CLI
-command publishes Git branches or manages a hosting provider. Use `stable`
-with `--id`, `--catalog` and `--generation` only for a fully covered current
-revision. It is never advanced automatically.
-
-To open a new line, add `versions/<version>/maintenance.yaml`, declare each
-source as `pinned` or `track`, and create r1 with an explicit renderer SHA.
-Grant roles and paths in the root `sources.yaml`. Use a writable branch based
-on the approved source before switching a pinned ref to tracking. When
-changing lifecycle, update both the policy and catalog state and increment
-the generation together. `fixes-only` requires explicit `--fixes` on creation.
-`archived` retains links and prevents new revisions.
-
-## Pilot scope
-
-Both lines reconstruct only vLLM and Ascend. Omni, Metal and the local
-migration copies are omitted. The 0.34 baseline pairs vLLM v0.34.0 and
-Ascend v0.34.0rc1. The 0.35 baseline uses vLLM v0.35.0 and a specific
-[Ascend source commit](https://github.com/vllm-project/vllm-ascend/commit/02118825a1d4f7a1f3f31fdedd03d899f419ec3c).
-The [0.34 backport](https://github.com/SOMEONEUNSEEN/vllm-ascend/commit/020c8db6f3c2943ae7e0e9dbc8d26e354b9a1f32)
-takes only the DeepSeek-V4.1-Flash overlay from that source. These are
-reconstructions. Individual images can still point to an older version or
-`latest`. Neither line is eligible for `stable`. Branch previews with nonempty
-model exclusions are currently refused.
+Apply `--local` throughout for loopback origins. Rollback holds the withdrawn
+identity. Held or fixes-only versions retain their last approved inputs during
+sync. `stable` requires full coverage. `fixes-only` requires explicit
+`--fixes` on creation. `archived` retains history and blocks new revisions.
+When changing lifecycle, keep catalog state and source state consistent.
+Older independently managed releases can still use their maintenance files.
 
 ## 中文速查
 
-初次运行 `pnpm run demo:versions --include-r2`，等到终端输出 `Ready` 后打开
-[本地版本目录](http://127.0.0.1:4300/versions.json)。再次启动用
-`pnpm run demo:versions --resume`。演示目录保存在 `.releases/`，不会发布到线上。
-
-- 维护旧版时，在对应来源仓的 `codex/recipes/v0.34.0` 分支上补充模型或微调预设。
-  0.35 使用独立的固定来源，后续也可按同样方式登记维护分支。
-- `v0.34.0` 跟随审核通过的修订，`v0.34.0-r1` 保留原始结果。示例 r2 增加了
-  DeepSeek-V4.1-Flash 的 A3 预设。切回 r1 时，页面会提示该选择不可用。
-- 来源变更合入后，由 Recipes 生成新的锁文件，严格构建并比较差异。
-  先验证独立部署，再移动对应版本的入口。回滚只修改入口，保留历史修订。
-- 当前仅覆盖 vLLM 和 Ascend 两个来源。版本号表示配方的目标运行时，
-  每个预设的实际镜像和设备验证情况仍需单独核对。
+- 在 `sources.yaml` 的 `channels.latest.vllm-ascend.versions` 中配置版本。
+  每个版本只读一个 Ascend 来源，所有当前版本共用根锁文件里的 vLLM `main` 提交。
+- `ref` 指定分支，`commit` 可选。同一分支可有多个固定提交和一个跟踪入口。
+  例如 `v0.34.0rc1` 固定在补充 A3 前，`v0.34.0` 跟踪同一维护分支。
+- 合入 Ascend 后，运行 `node scripts/recipe-versions.mjs sync`、`check` 和
+  `pnpm run test:versions`。审核并提交新增修订和目录变更，再同步到 Pages 发布分支。
+- 主菜单显示版本。历史菜单保留旧修订，每个永久链接继续使用当时的两份源数据。
+  版本名称表示配方来源，运行时支持范围应以具体镜像和设备验证为准。

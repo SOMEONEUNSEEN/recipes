@@ -92,7 +92,7 @@ jobs:
 
       - name: Resolve maintenance inputs
         id: target
-        if: inputs.recipe-version || (github.base_ref || github.ref_name) != 'main'
+        if: inputs.recipe-version || inputs.source == 'vllm-ascend' || (github.base_ref || github.ref_name) != 'main'
         working-directory: renderer
         env:
           SOURCE: ${{ inputs.source }}
