@@ -2648,7 +2648,9 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   const revisionInfo = release && (
     <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground space-y-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-semibold text-foreground">vLLM {release.version} · {release.id}</span>
+        <span className="font-semibold text-foreground">
+          {release.sourceVersion ? `vLLM main · Ascend ${release.version}` : `vLLM ${release.version}`} · {release.id}
+        </span>
         {recipe.meta?.date_updated && <span>Recipe updated {recipe.meta.date_updated}</span>}
         {release.coverage === "partial" && (
           <span className="text-amber-700 dark:text-amber-400">Partial coverage{release.excluded?.length ? ` · ${release.excluded.length} excluded` : ""}</span>

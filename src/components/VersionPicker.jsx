@@ -18,6 +18,7 @@ export function VersionPicker() {
   const pathname = usePathname();
   const selection = useSelection(pathname?.slice(1));
   const current = versions.find(({ version }) => version === release?.version);
+  const label = release?.sourceVersion ? release.version : release?.id || "latest";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,10 +65,10 @@ export function VersionPicker() {
       setLocation(e.currentTarget.open ? window.location.href : "");
       setFeedback("");
     }}>
-      <summary aria-label={`Recipe version ${release?.id || "latest"}`}
+      <summary aria-label={`Recipe version ${label}`}
         className="flex items-center gap-1 cursor-pointer list-none rounded-md border border-border px-2 py-1.5 text-xs font-medium hover:border-vllm-blue/50 hover:text-vllm-blue">
         <Layers size={14} className="sm:hidden" />
-        <span className="hidden sm:inline">{release?.id || "latest"}</span>
+        <span className="hidden sm:inline">{label}</span>
         <ChevronDown size={13} />
       </summary>
       {location && (
