@@ -313,8 +313,9 @@ test("a shared checkpoint retains unlisted hardware defaults and per-variant met
 test("configs sharing a checkpoint publish one endpoint without hardware lists", (t) => {
   const { recipe, build, read, exists } = checkpointBuild(t);
   recipe.model.default_frontend = "rust";
-  Object.assign(recipe.variants.small, { supported_frontends: ["python"], min_vllm_version: "98.0.0" });
-  Object.assign(recipe.variants.other, { supported_frontends: ["python"], min_vllm_version: "99.0.0" });
+  // The default config may have a higher floor than another hardware option.
+  Object.assign(recipe.variants.small, { supported_frontends: ["python"], min_vllm_version: "99.0.0" });
+  Object.assign(recipe.variants.other, { supported_frontends: ["python"], min_vllm_version: "98.0.0" });
   build();
   const small = read("example/Small.json");
   assert.deepEqual(Object.keys(small.variants), ["default", "other"]);

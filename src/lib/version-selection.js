@@ -49,7 +49,7 @@ export function pageQuery(params) {
 
 // Versioned readers must opt into any substitutions before seeing commands.
 // Some selections (notably Omni and dropped presets) don't report adjustments.
-export function versionDifferences(query, { selection, rendering }) {
+export function versionDifferences(query, { selection, rendering, error }) {
   const differences = new Map((selection.adjusted || []).map((change) => [change.param, change]));
   const values = {
     ...selection,
@@ -81,7 +81,7 @@ export function versionDifferences(query, { selection, rendering }) {
     }
   }
   if (!rendering && !differences.size) {
-    differences.set("command", { param: "command", reason: "unable to render this configuration" });
+    differences.set("command", { param: "command", reason: error?.message || "unable to render this configuration" });
   }
   return [...differences.values()];
 }

@@ -25,6 +25,7 @@ test("each active Ascend version has a separate tree and the exact shared main l
     assert.deepEqual(release.lock[id].vllm, latest.vllm);
     assert.deepEqual(Object.keys(release.lock[id]).sort(), ["vllm", name]);
     assert.deepEqual(release.config.channels[id][name].scope, config.channels.latest[name].scope);
+    assert.deepEqual(release.config.channels[id][name].defers_to, ["vllm"]);
     assert.equal(release.config.channels[id][name].versions, undefined);
     // Version names are independent of the runtime's release tags.
     assert.equal(release.manifest.runtime_sha, undefined);

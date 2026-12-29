@@ -83,3 +83,12 @@ test("Omni adjustments and a missing rendering cannot silently pass", () => {
   assert.equal(differences("task=t2v", omni)[0].param, "task");
   assert.equal(differences("", { ...resolved, rendering: null })[0].param, "command");
 });
+
+test("a rejected hardware and checkpoint pair keeps the renderer's explanation", () => {
+  const query = "hardware=ascend_910c&variant=int4";
+  const error = { code: "unsupported_variant", message: "Unsupported INT4 checkpoint on 910C." };
+  const selection = { hardware: "ascend_910c", variant: "int4", adjusted: [] };
+  assert.deepEqual(differences(query, { selection, error, rendering: null }), [
+    { param: "command", reason: error.message },
+  ]);
+});

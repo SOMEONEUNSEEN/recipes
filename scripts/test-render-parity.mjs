@@ -650,22 +650,29 @@ test("promoted JSON describes the checkpoint at its own URL", () => {
   for (const { json, derived_from } of readJson("models.json")) {
     if (!derived_from) continue;
     const checkpoint = readJson(json.slice(1));
-    const variant = checkpoint.variants.default;
+    const configs = Object.values(checkpoint.variants);
     const parent = readJson(`${derived_from}.json`);
-    if (variant.base_args) assert.deepEqual(checkpoint.model.base_args, variant.base_args, json);
-    if (variant.min_vllm_version) {
-      assert.ok(!versionBelow(checkpoint.model.min_vllm_version, variant.min_vllm_version), json);
+    // Several hardware configurations can share a checkpoint. The default
+    // config's stricter limits must not hide another config's capabilities.
+    const args = configs.length === 1 ? configs[0].base_args : undefined;
+    assert.deepEqual(checkpoint.model.base_args, args ?? parent.model.base_args, json);
+    const floors = configs.map((c) => c.min_vllm_version);
+    let floor = parent.model.min_vllm_version;
+    if (floors.every(Boolean)) {
+      const lowest = floors.reduce((a, b) => versionBelow(b, a) ? b : a);
+      if (!floor || versionBelow(floor, lowest)) floor = lowest;
     }
-    if (variant.supported_frontends) {
-      assert.equal(checkpoint.model.default_frontend, resolveFrontend(parent, undefined, taxonomy, variant), json);
-      for (const id of Object.keys(taxonomy.frontends)) {
-        assert.equal(isFrontendSupported(checkpoint, id), isFrontendSupported(parent, id, variant), json);
-      }
+    assert.equal(checkpoint.model.min_vllm_version, floor, json);
+    for (const id of Object.keys(taxonomy.frontends)) {
+      assert.equal(isFrontendSupported(checkpoint, id), configs.some((c) => isFrontendSupported(parent, id, c)), json);
     }
-    if (variant.supported_features) {
-      const expected = Object.keys(parent.features || {}).filter((f) => variant.supported_features.includes(f));
-      assert.deepEqual(Object.keys(checkpoint.features || {}), expected, json);
-    }
+    const expectedFrontend = configs.every((c) => c.supported_frontends)
+      ? resolveFrontend(parent, undefined, taxonomy, { supported_frontends: configs.flatMap((c) => c.supported_frontends) })
+      : parent.model.default_frontend;
+    assert.equal(checkpoint.model.default_frontend, expectedFrontend, json);
+    const expected = Object.keys(parent.features || {}).filter((f) =>
+      configs.some((c) => !c.supported_features || c.supported_features.includes(f)));
+    assert.deepEqual(Object.keys(checkpoint.features || {}), expected, json);
     assert.deepEqual(validateContextEntries(checkpoint), [], json);
   }
 });
