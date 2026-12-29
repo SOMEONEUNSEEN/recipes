@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
-  "sourceRenderer": "e754929618cec798c7ab42acfb0fa88ad215f705",
+  "sourceRenderer": "3c4f669a311aed08d6d9790587b150997ab74e13",
   "latest": null,
   "stable": null,
   "channels": {
     "v0.34.0": {
-      "current": "v0.34.0-r3",
-      "generation": 2,
+      "current": "v0.34.0-r4",
+      "generation": 3,
       "state": "active"
     },
     "v0.35.0": {
-      "current": "v0.35.0-r2",
-      "generation": 2,
+      "current": "v0.35.0-r3",
+      "generation": 3,
       "state": "active"
     },
     "v0.34.0rc1": {
-      "current": "v0.34.0rc1-r1",
-      "generation": 1,
+      "current": "v0.34.0rc1-r2",
+      "generation": 2,
       "state": "active"
     }
   },
@@ -65,6 +65,30 @@
       "excluded": [],
       "digest": "e7a0919c0bfae0e3f563c7e112ba4f2bb892da8209724fe6f17410c81ea4185b",
       "identity": "286425e5fc36a2d9f4f3009ad1642ddc02e71987400d4d7733ae456e71fa2467"
+    },
+    "v0.35.0-r3": {
+      "version": "v0.35.0",
+      "origin": null,
+      "coverage": "partial",
+      "excluded": [],
+      "digest": "7bcc80518f6c6c0910a97fdda59bd7ceb1532701d31b34a57de0b63adc9eb88f",
+      "identity": "69f05536129ecbb9631e203e201b543e70a1b35eb9735bc06371f9a0040bab88"
+    },
+    "v0.34.0-r4": {
+      "version": "v0.34.0",
+      "origin": null,
+      "coverage": "partial",
+      "excluded": [],
+      "digest": "fecb2c0c3ba94d9d2ce279e6be23aa02bdb8be95c98c32586b13030cf5cb3484",
+      "identity": "e6002b633b373aeda187e30d7919d021a5871982ff536b8bb9117dc3365b7bc1"
+    },
+    "v0.34.0rc1-r2": {
+      "version": "v0.34.0rc1",
+      "origin": null,
+      "coverage": "partial",
+      "excluded": [],
+      "digest": "33339b35615caa4a2f2adf7176cc09cad46778c29e49817bde6c028cd6175027",
+      "identity": "a215c9947337250d421c41d60ab2f902592a6a3d8d105a631444fdbce91c763e"
     }
   }
 }
