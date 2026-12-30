@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import yaml from "js-yaml";
+import { resolveFrontend } from "../src/lib/command-synthesis.js";
 import { resolveReleaseTarget } from "./lib/release-inputs.mjs";
 import { candidate, loadRevision } from "./lib/release-policy.mjs";
 import { matchesSource, resolveAscend, sourceVersions } from "./lib/source-versions.mjs";
@@ -15,6 +17,51 @@ const latest = JSON.parse(fs.readFileSync("sources.lock.json")).latest;
 const catalog = JSON.parse(fs.readFileSync("versions/catalog.json"));
 const policies = sourceVersions();
 const current = version => loadRevision(catalog, catalog.channels[version].current);
+
+test("only frozen Ascend overlays adapt legacy frontend flags, without changing the shared model", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "version-frontend-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.copyFileSync("taxonomy.yaml", path.join(dir, "taxonomy.yaml"));
+  const taxonomy = yaml.load(fs.readFileSync("taxonomy.yaml", "utf8"));
+  const core = { model: {}, variants: { default: { supported_hardware: ["xeon6"] } } };
+  const variant = flag => ({
+    supported_hardware: ["ascend_910c"], extra_env: { VLLM_USE_RUST_FRONTEND: flag, KEEP: "yes" },
+  });
+  const overlay = { variants: {
+    w8a8: variant("1"), bf16: variant(0), invalid: variant("unknown"),
+    conflict: { ...variant("1"), supported_frontends: ["python"] },
+  } };
+  const write = (file, data) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), yaml.dump(data));
+  };
+  write("ascend/overlays/org/model.yaml", overlay);
+  const assemble = frozen => {
+    write("core/models/org/model.yaml", core);
+    write("sources.yaml", { frozen, channels: { test: {
+      vllm: { local: "core", role: "core" },
+      [name]: { local: "ascend", role: "overlay", scope: { brands: ["Huawei"] } },
+    } } });
+    execFileSync(process.execPath, [path.join(root, "scripts/assemble-content.mjs"), "--channel", "test"], {
+      cwd: dir, env: { ...process.env, CI: "true", RECIPES_SOURCES: "sources.yaml", RECIPES_OVERRIDES: "", RECIPES_HIDDEN: "" },
+    });
+    return yaml.load(fs.readFileSync(path.join(dir, ".content/test/models/org/model.yaml"), "utf8"));
+  };
+  const recipe = assemble(true);
+  const { w8a8, bf16, invalid, conflict } = recipe.variants;
+  assert.equal(resolveFrontend(recipe, undefined, taxonomy, w8a8), "rust");
+  assert.equal(resolveFrontend(recipe, "python", taxonomy, w8a8), "python");
+  assert.equal(resolveFrontend(recipe, "auto", taxonomy, w8a8), "auto");
+  assert.equal(resolveFrontend(recipe, undefined, taxonomy, bf16), "python");
+  assert.deepEqual(w8a8.extra_env, { KEEP: "yes" });
+  assert.deepEqual(recipe.model, core.model);
+  assert.deepEqual(recipe.variants.default, core.variants.default);
+  assert.deepEqual(invalid, overlay.variants.invalid);
+  assert.deepEqual(conflict, overlay.variants.conflict);
+  assert.deepEqual(assemble(false).variants.w8a8, overlay.variants.w8a8);
+  core.model.default_frontend = "python";
+  assert.deepEqual(assemble(true).variants.w8a8, overlay.variants.w8a8);
+});
 
 test("each active Ascend version has a separate tree and the exact shared main lock", () => {
   for (const [version, policy] of Object.entries(policies)) {
