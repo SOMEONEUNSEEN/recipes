@@ -86,6 +86,21 @@ function readManifest(dir, label) {
   return m;
 }
 
+// Older Ascend overlays selected the frontend in a variant's environment.
+// The first supported frontend supplies its default while the reader can
+// still choose the other frontend or Auto. Leave ambiguous settings to the
+// normal validator instead of overriding a declared default or allowlist.
+function migrateOverlayFrontend(overlay, model) {
+  if (model?.default_frontend !== undefined) return;
+  for (const variant of Object.values(overlay?.variants || {})) {
+    const flag = variant?.extra_env?.VLLM_USE_RUST_FRONTEND;
+    if (![0, 1, "0", "1"].includes(flag) || variant.supported_frontends !== undefined) continue;
+    variant.supported_frontends = Number(flag) ? ["rust", "python"] : ["python", "rust"];
+    variant.extra_env = { ...variant.extra_env };
+    delete variant.extra_env.VLLM_USE_RUST_FRONTEND;
+  }
+}
+
 // Symlink locally (live edits); copy on CI/Vercel so the tree is
 // self-contained for Next's output file tracing.
 const COPY = !!(process.env.CI || process.env.VERCEL);
@@ -279,6 +294,7 @@ export function assembleChannel(channel, { strict = false, overrides = {}, quiet
     for (const o of ovs) {
       const ov = loadYaml(o.file, `${channel}.${o.name}`, o.rel, errors);
       if (ov === undefined) continue;
+      if (frozen && o.name === "vllm-ascend") migrateOverlayFrontend(ov, recipe.model);
       const res = applyOverlay(recipe, ov || {}, { ctx: o.ctx, source: o.name });
       for (const e of res.errors) errors.push(`${channel}.${o.name} ${o.rel}: ${e}`);
       recipe = res.recipe;
