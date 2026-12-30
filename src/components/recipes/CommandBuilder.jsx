@@ -4,6 +4,7 @@ import { Component, useState, useMemo, useCallback, useEffect, useId, useRef } f
 import { AscendMountConflictError } from "@/lib/ascend-docker";
 import { createPortal } from "react-dom";
 import { track } from "@vercel/analytics";
+import { release } from "@/lib/version-selection";
 import { useSearchParams } from "next/navigation";
 import { changesPoolSelection, replaceQuery } from "@/lib/url-state";
 import { Copy, Check, Terminal, Gauge, Sparkles, ChevronDown, Package, Info, Zap, Globe, Wrench, Brain, ExternalLink } from "lucide-react";
@@ -16,7 +17,6 @@ import { envToExports } from "@/lib/env-format";
 import { resolveOmniTasks, resolveOmniTaskForHardware } from "@/lib/omni-tasks";
 import { effectivePreset, isAscendPoolOption, matchingPoolPresets, matchingPresets, poolPresetForSelection, presetPoints, presetSelect, resolvePresetKey, strategySelectionUpdate, withPreset } from "@/lib/recipe-presets";
 import { applyBuilderQueryUpdates, pdInstanceIndex } from "@/lib/selection-params";
-import { release } from "@/lib/version-selection";
 import { pdInstanceTransfer, pdNodeHost } from "@/lib/pd-instances";
 import { presetNodeHint, requestedPoolPreset, resolveLinkedSelection, resolveSelection } from "@/lib/recipe-render";
 import { copySelectionMarkdown, selectionUrls } from "@/lib/recipe-markdown";
@@ -433,9 +433,9 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   const [variant, setVariant] = useState(initial.variantKey);
   const [hwId, setHwId] = useState(initial.hwId);
   const scopedVariants = recipe.meta?.supported_variants?.[hwId];
-  const [frontend, setFrontend] = useState(() =>
-    resolveFrontend(recipe, searchParams.get("frontend") || undefined, taxonomy)
-  );
+  // The requested frontend; `effectiveFrontend` resolves it against the
+  // current variant, whose `supported_frontends` may change the fallback.
+  const [frontend, setFrontend] = useState(() => searchParams.get("frontend") || undefined);
 
   // Active omni task — drives the `vllm serve --omni` model_id swap (Wan2.2's
   // T2V/I2V/TI2V) and the cURL endpoint/body shown in the Try-it popover.
@@ -470,8 +470,7 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   //      V4-Flash doesn't make V4-Pro default to TP — Pro keeps whatever
   //      was last picked there (or its YAML default if untouched).
   useEffect(() => {
-    // A permanent link must reproduce the server's selection even if this
-    // browser has used a different configuration on the same revision.
+    // A versioned link must be independent of browser preferences.
     const prefs = release ? {} : loadPreferences();
     let restoredFitsHw = null;
     let restoredVariant = variant;
@@ -522,8 +521,10 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
     const resolvedHwId = restoredFitsHw ? prefs.hardware : hwId;
 
     const rs = release ? {} : loadRecipeState(recipe.hf_id);
-    if (!searchParams.get("frontend") && rs.frontend && taxonomy.frontends?.[rs.frontend]) {
-      const f = resolveFrontend(recipe, rs.frontend, taxonomy, recipe.meta?.supported_variants?.[resolvedHwId] ? recipe.variants[restoredVariant] : undefined);
+    // Saved as `frontend_choice`: a `frontend` saved before Auto existed meant
+    // "no variable" for Python, which the Python pill no longer renders.
+    if (!searchParams.get("frontend") && rs.frontend_choice && taxonomy.frontends?.[rs.frontend_choice]) {
+      const f = resolveFrontend(recipe, rs.frontend_choice, taxonomy, recipe.meta?.supported_variants?.[resolvedHwId] ? recipe.variants[restoredVariant] : undefined);
       setFrontend(f);
       if (f !== resolveFrontend(recipe, null, taxonomy)) setParam("frontend", f);
     }
@@ -987,7 +988,6 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
 
   // ── Derived ──
   const currentVariant = recipe.variants?.[variant] || recipe.variants?.default || {};
-  const effectiveFrontend = resolveFrontend(recipe, frontend, taxonomy, currentVariant);
   const effectiveFeatures = useMemo(
     () => features.filter((f) => recipe.features?.[f] && isFeatureAllowedForVariant(currentVariant, f)),
     [recipe, currentVariant, features]
@@ -1320,14 +1320,17 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   // variant TP number/map, a recipe-wide strategy override, or the auto-fit
   // from `variant.vram_minimum_gb` vs per-GPU VRAM.
   const hwGpuCount = typeof hwProfile.gpu_count === "number" ? hwProfile.gpu_count : 1;
-  // The preset (at its point) may set the single-node TP size.
-  const presetTpRecipe = useMemo(
+  // The preset (at its point) may set the single-node TP size, and pin an image
+  // with a frontend the variant's lacks.
+  const presetRecipe = useMemo(
     () => withPreset(recipe, resolvePresetKey(recipe, hwId, activeStrategy, presetPick, variant), hwId, activeStrategy, { variantKey: variant, point: pointPick }),
     [recipe, hwId, activeStrategy, presetPick, variant, pointPick]
   );
+  const frontendVariant = presetRecipe.variants?.[variant] || currentVariant;
+  const effectiveFrontend = resolveFrontend(recipe, frontend, taxonomy, frontendVariant);
   const effectiveTp = resolveSingleNodeTp(
-    presetTpRecipe,
-    presetTpRecipe.variants?.[variant] || currentVariant,
+    presetRecipe,
+    presetRecipe.variants?.[variant] || currentVariant,
     hwProfile,
     activeStrategy,
     hwId,
@@ -1647,10 +1650,10 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
 
   // ── Handlers ──
   const selectFrontend = (value) => {
-    const next = resolveFrontend(recipe, value, taxonomy, currentVariant);
+    const next = resolveFrontend(recipe, value, taxonomy, frontendVariant);
     setFrontend(next);
     syncUrl({ frontend: next });
-    saveRecipeState(recipe.hf_id, { frontend: next });
+    saveRecipeState(recipe.hf_id, { frontend_choice: next, frontend: undefined });
   };
 
   const selectOmniTask = (key) => {
@@ -1664,9 +1667,9 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   // Preset scope, PD layout and KV changes already have their own handlers.
   // Only drop a frontend when the destination checkpoint excludes it.
   const resetUnsupportedFrontend = (v) => {
-    if (isFrontendSupported(recipe, frontend, v)) return;
-    setFrontend(resolveFrontend(recipe, null, taxonomy, v));
-    saveRecipeState(recipe.hf_id, { frontend: undefined });
+    if (!frontend || isFrontendSupported(recipe, frontend, v)) return;
+    setFrontend(undefined);
+    saveRecipeState(recipe.hf_id, { frontend_choice: undefined });
     return { frontend: "" };
   };
 
@@ -2645,23 +2648,6 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   // false`, e.g. IAXL's source build) pins the pip path while it's active.
   const dockerEffectivelyHidden = !dockerMeta.dockerEnabled
     || kvOffloadOptions[activeKvOffload]?.docker === false;
-  const revisionInfo = release && (
-    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground space-y-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-semibold text-foreground">
-          {release.sourceVersion ? `vLLM main · Ascend ${release.version}` : `vLLM ${release.version}`} · {release.id}
-        </span>
-        {recipe.meta?.date_updated && <span>Recipe updated {recipe.meta.date_updated}</span>}
-        {release.coverage === "partial" && (
-          <span className="text-amber-700 dark:text-amber-400">Partial coverage{release.excluded?.length ? ` · ${release.excluded.length} excluded` : ""}</span>
-        )}
-      </div>
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        {statusHeader || <span>No recorded verification for this configuration on {hwFullName}</span>}
-        {!dockerEffectivelyHidden && dockerMeta.image && <span className="break-all">Image <code>{dockerMeta.image}</code></span>}
-      </div>
-    </div>
-  );
   const effectiveInstallMode =
     pipEffectivelyHidden && dockerEffectivelyHidden
       ? "pip"
@@ -2774,7 +2760,6 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
     return (
       <TooltipProvider>
         <div className="space-y-4" onClickCapture={keepClickedRowInPlace}>
-          {revisionInfo}
           <InstallBlock
             recipe={recipe}
             variant={currentVariant}
@@ -2981,7 +2966,6 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
   return (
     <TooltipProvider>
       <div className="space-y-4" onClickCapture={keepClickedRowInPlace}>
-        {revisionInfo}
         {/* ── Install (tabs: pip / docker — mirrors the command-card mode toggle
           so switching from either place keeps them in sync). */}
         {!poolLayout && <InstallBlock
@@ -4005,7 +3989,7 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
           <ConfigRow label="Frontend">
             <PillGroup>
               {Object.entries(taxonomy.frontends || {}).map(([id, fe]) => {
-                const supported = isFrontendSupported(recipe, id, currentVariant);
+                const supported = isFrontendSupported(recipe, id, frontendVariant);
                 const required = result.frontendRequired || (isSmgGrpc ? "python" : null);
                 const active = required ? id === required : effectiveFrontend === id;
                 const disabled = !supported || (!!required && id !== required);
@@ -4031,13 +4015,17 @@ function Builder({ recipe, strategies, taxonomy, initial, searchParams, contextN
                 "The selected PD router uses native Python vLLM workers."
               ) : isSmgGrpc ? (
                 "The SMG-compatible gRPC servicer runs through vllm serve --grpc."
-              ) : isFrontendSupported(recipe, "rust", currentVariant) ? (
+              ) : effectiveFrontend === "rust" ? (
                 <>
-                  The experimental Rust frontend can improve throughput and latency, especially under high concurrency.
-                  {" "}Switch to Python if you encounter unsupported features or compatibility issues.
+                  Forces the Rust frontend, which can improve throughput and latency, especially under high concurrency.
+                  {" "}vLLM refuses to start if the configuration needs a feature only the Python frontend has.
                 </>
+              ) : effectiveFrontend === "python" ? (
+                isFrontendSupported(recipe, "rust", frontendVariant)
+                  ? "Forces the Python frontend."
+                  : "The Rust frontend is unavailable for this configuration, so commands force the Python frontend."
               ) : (
-                "The Rust frontend is unavailable for this configuration, so commands use the Python frontend."
+                "vLLM uses the Rust frontend when it supports this configuration and the Python frontend otherwise. Needs vLLM 0.37 or later; earlier releases use the Python frontend."
               )}
             </p>
           </ConfigRow>
